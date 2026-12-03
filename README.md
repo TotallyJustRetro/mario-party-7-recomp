@@ -20,7 +20,7 @@ The token only allows Actions to read the private source repository. It is not a
 
 ## Local build (Windows)
 
-Requirements: Visual Studio 2022 with the Desktop development with C++ workload, CMake 3.20+, and Ninja.
+Requirements: Visual Studio 2022 with the Desktop development with C++ workload, CMake 3.20+, Ninja, and the [SDL2 2.32.10 Visual C development package](https://www.libsdl.org/release/SDL2-devel-2.32.10-VC.zip) (x64). Extract the SDL2 package somewhere local.
 
 ```powershell
 git clone https://github.com/TotallyJustRetro/mario-party-7-recomp.git
@@ -32,11 +32,12 @@ Expand-Archive .\private-mp7-sources\mp7-gcrecomp-output.zip -DestinationPath .
 
 cmake -S . -B build -G Ninja `
   -DCMAKE_BUILD_TYPE=Release `
-  -DMP7_RECOMP_DIR="$PWD\mp7-gcrecomp-out"
+  -DMP7_RECOMP_DIR="$PWD\mp7-gcrecomp-out" `
+  -DSDL2_DIR="C:\Libraries\SDL2-2.32.10\cmake"
 cmake --build build --target CruiseNavigator --parallel 2
 ```
 
-CMake fetches the pinned gcrecomp revision and SDL2 automatically. The generated MP7 source is consumed from `mp7-gcrecomp-out`; it is not copied into the public repository.
+CMake fetches the pinned gcrecomp revision and uses the supplied prebuilt SDL2 package. The build copies `SDL2.dll` beside `CruiseNavigator.exe`. The generated MP7 source is consumed from `mp7-gcrecomp-out`; it is not copied into the public repository.
 
 ## First launch
 

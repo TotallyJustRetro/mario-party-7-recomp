@@ -8,6 +8,9 @@
 #  include <windows.h>
 #endif
 
+// SDL supplies the WinMain shim for this WIN32 executable and maps main() to SDL_main().
+#include <SDL.h>
+
 #include "gcrecomp/runtime.h"
 #include "gcrecomp/gx/gx.h"
 #include "gcrecomp/audio/audio.h"

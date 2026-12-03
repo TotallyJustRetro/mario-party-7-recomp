@@ -34,17 +34,15 @@ FetchContent_Declare(gcrecomp
     GIT_TAG 4da822cee8bfb590723823cba312ceb418346308)
 FetchContent_MakeAvailable(gcrecomp)
 
-# Cruise Navigator's current disc-picker UI uses SDL2. Link it statically so
-# SDL2.dll does not need to be shipped beside the executable.
-set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-set(SDL_STATIC ON CACHE BOOL "" FORCE)
-set(SDL_TEST OFF CACHE BOOL "" FORCE)
-set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(SDL2
-    GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-    GIT_TAG release-2.32.10
-    GIT_SHALLOW TRUE)
-FetchContent_MakeAvailable(SDL2)
+# Use the official prebuilt SDL2 Visual C development package. Building SDL2
+# from source in every CI run added an unnecessary final archive-link step.
+# The package supplies the x64 import library, CMake config, and runtime DLL.
+if(NOT SDL2_DIR)
+    message(FATAL_ERROR
+        "SDL2 was not found. Download SDL2-devel-2.32.10-VC.zip, extract it, "
+        "and pass -DSDL2_DIR=<SDL2-2.32.10>/cmake.")
+endif()
+find_package(SDL2 REQUIRED CONFIG COMPONENTS SDL2 SDL2main)
 
 # The generated game source is deliberately not stored in this public repo.
 # CI checks out the matching private source bundle and passes this directory in.
@@ -107,7 +105,8 @@ target_link_libraries(CruiseNavigator PRIVATE
     gcrecomp_gx
     gcrecomp_audio
     gcrecomp_input
-    SDL2::SDL2-static
+    SDL2::SDL2main
+    SDL2::SDL2
     comdlg32
     shell32
     ole32)
@@ -115,3 +114,11 @@ target_link_libraries(CruiseNavigator PRIVATE
 set_target_properties(CruiseNavigator PROPERTIES
     OUTPUT_NAME "CruiseNavigator"
     WIN32_EXECUTABLE TRUE)
+
+# Keep the shared SDL2 runtime beside the executable for local runs and CI.
+add_custom_command(TARGET CruiseNavigator POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:SDL2::SDL2>"
+        "$<TARGET_FILE_DIR:CruiseNavigator>"
+    COMMENT "Copying SDL2 runtime DLL beside CruiseNavigator"
+    VERBATIM)

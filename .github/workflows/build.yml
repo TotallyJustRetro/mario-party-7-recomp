@@ -46,6 +46,7 @@ jobs:
     needs: source-check
     if: needs.source-check.outputs.configured == 'true'
     runs-on: windows-latest
+    timeout-minutes: 120
     steps:
       - name: Check out the public build project
         uses: actions/checkout@v4
@@ -84,16 +85,52 @@ jobs:
       - name: Install Ninja
         run: choco install ninja --yes
 
+      - name: Download prebuilt SDL2 for Visual C
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "SDL2-devel-2.32.10-VC.zip"
+          $extractRoot = Join-Path $env:RUNNER_TEMP "sdl2-devel"
+          New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+
+          Invoke-WebRequest `
+            -Uri "https://www.libsdl.org/release/SDL2-devel-2.32.10-VC.zip" `
+            -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $extractRoot -Force
+
+          $packageRoot = Join-Path $extractRoot "SDL2-2.32.10"
+          $requiredFiles = @(
+            "cmake\sdl2-config.cmake",
+            "include\SDL.h",
+            "lib\x64\SDL2.lib",
+            "lib\x64\SDL2main.lib",
+            "lib\x64\SDL2.dll"
+          )
+          foreach ($relativePath in $requiredFiles) {
+            $requiredPath = Join-Path $packageRoot $relativePath
+            if (-not (Test-Path -LiteralPath $requiredPath)) {
+              throw "The SDL2 development package is missing $relativePath."
+            }
+          }
+
+          $sdl2Dir = Join-Path $packageRoot "cmake"
+          [System.IO.File]::AppendAllText(
+            $env:GITHUB_ENV,
+            "SDL2_DIR=$sdl2Dir`n",
+            [System.Text.UTF8Encoding]::new($false)
+          )
+          Write-Host "Using prebuilt SDL2 package at $packageRoot"
+
       - name: Configure
         shell: powershell
         run: |
           cmake -S . -B build -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
-            "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out"
+            "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" `
+            "-DSDL2_DIR=$env:SDL2_DIR"
 
       - name: Build native Windows executable
         shell: powershell
-        run: cmake --build build --target CruiseNavigator --parallel 2
+        run: cmake --build build --target CruiseNavigator --parallel 2 --verbose
 
       - name: Collect release files
         shell: powershell
@@ -107,6 +144,10 @@ jobs:
           Copy-Item -LiteralPath $exe -Destination dist
           Get-ChildItem -Path build -Filter "*.dll" -Recurse -ErrorAction SilentlyContinue |
             ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination dist -Force }
+
+          if (-not (Test-Path -LiteralPath (Join-Path $env:GITHUB_WORKSPACE "dist\SDL2.dll"))) {
+            throw "The SDL2 runtime DLL was not copied beside CruiseNavigator.exe."
+          }
 
           Write-Host "--- dist ---"
           Get-ChildItem dist | Format-Table Name, Length
