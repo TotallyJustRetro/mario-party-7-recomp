@@ -1,47 +1,57 @@
 # Mario Party 7 Recompiled
 
-A native PC port of Mario Party 7 (GameCube, USA — GP7E01) built on [gcn-recomp](https://github.com/ethannicholas/gcn-recomp).
+Cruise Navigator is a native Windows PC build of Mario Party 7 (GameCube, USA — GP7E01). It uses the [gcrecomp runtime](https://github.com/To-Recomp/gcrecomp) and pre-generated MP7 recompilation source files.
 
-**No game data is included.** You need your own disc image (RVZ, ISO, or CISO).
+**No game disc image or extracted game files are included in this public repository or its build artifact.** The player supplies their own raw GP7E01 ISO/GCM when launching the application.
 
-## Building (Windows)
+## GitHub Actions setup
 
-```
-git clone --recurse-submodules https://github.com/TotallyJustRetro/mario-party-7-recomp
+The ISO is no longer downloaded during CI. GitHub Actions only needs the generated C++ source bundle to compile the executable; the actual disc image stays with the player and is selected locally at runtime.
+
+Keep the generated MP7 source bundle private:
+
+1. Create a separate **private** GitHub repository named `TotallyJustRetro/mp7-recomp-private-sources`.
+2. Add the supplied `mp7-gcrecomp-output.zip` file to the root of that private repository. Do not add it to this public repository.
+3. Create a fine-grained personal access token limited to that private repository, with **Contents: Read-only** permission.
+4. In this repository, open **Settings → Secrets and variables → Actions** and add a repository secret named `MP7_RECOMP_SOURCE_TOKEN` containing that token.
+5. Push to `main`, open a pull request, or manually run the **Build** workflow. It checks out the private bundle, compiles `CruiseNavigator.exe`, and uploads the `CruiseNavigator-windows` artifact.
+
+The token only allows Actions to read the private source repository. It is not a disc-image URL and is not used to download anyone's game disc. When the secret is not configured, the Windows build job is skipped with a notice instead of attempting a Dropbox download. The independent synthetic disc-extractor test still runs on every push and pull request.
+
+## Local build (Windows)
+
+Requirements: Visual Studio 2022 with the Desktop development with C++ workload, CMake 3.20+, and Ninja.
+
+```powershell
+git clone https://github.com/TotallyJustRetro/mario-party-7-recomp.git
 cd mario-party-7-recomp
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMP7_DISC=C:/path/to/your/game.rvz
-cmake --build build
+
+# Clone the private source bundle using your normal GitHub sign-in.
+git clone https://github.com/TotallyJustRetro/mp7-recomp-private-sources.git private-mp7-sources
+Expand-Archive .\private-mp7-sources\mp7-gcrecomp-output.zip -DestinationPath .
+
+cmake -S . -B build -G Ninja `
+  -DCMAKE_BUILD_TYPE=Release `
+  -DMP7_RECOMP_DIR="$PWD\mp7-gcrecomp-out"
+cmake --build build --target CruiseNavigator --parallel 2
 ```
 
-## Building (Linux)
+CMake fetches the pinned gcrecomp revision and SDL2 automatically. The generated MP7 source is consumed from `mp7-gcrecomp-out`; it is not copied into the public repository.
 
-```
-git clone --recurse-submodules https://github.com/TotallyJustRetro/mario-party-7-recomp
-cd mario-party-7-recomp
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DMP7_DISC=/path/to/your/game.rvz
-cmake --build build
-```
+## First launch
 
-## Requirements
+1. Start `CruiseNavigator.exe` and select your own **raw `.iso` or `.gcm`** image for the USA release (GP7E01).
+2. On first launch, Cruise Navigator extracts the disc's file system to `%LOCALAPPDATA%\TotallyJustRetro\CruiseNavigator\MP7\game_files`. This is required because the current DVD HLE reads game files from a local directory. The extracted files remain on the PC and are not uploaded.
+3. Later launches reuse the extracted files unless the selected image changes.
 
-- CMake 3.20+, Ninja, Python 3, a C++20 compiler
-- SDL2 (Linux: `sudo apt install libsdl2-dev`; Windows: built automatically)
-- Your own Mario Party 7 USA disc image
+Compressed `.rvz` and `.ciso` images are not supported by this build's raw disc reader. Convert them to a raw ISO/GCM locally before selecting them. The executable itself contains no disc image.
 
-## Cruise Navigator startup
+## Cruise Navigator and diagnostics
 
-On Windows, the desktop executable opens the native Cruise Navigator disc picker before starting the game. It remembers the selected ISO/CISO/GCM path and diagnostic folder in `cruise_navigator.cfg` beside the executable. Passing a disc path directly on the command line bypasses the picker.
+On Windows, the desktop executable opens the native Cruise Navigator disc picker before starting the game. It remembers the selected disc path and diagnostic folder in `cruise_navigator.cfg` beside the executable. Passing a disc path directly on the command line bypasses the picker.
 
-CMake applies the small, idempotent startup hook to the checked-out `gcn-recomp/runtime/main.cpp` before building. If the upstream entry point changes, configuration stops with a clear error instead of producing an executable that silently skips the launcher. The HTML file supplied with the launcher design is only a visual prototype; it is not connected to the native launch backend.
+The launcher redirects runtime output to `runtime.log` in the selected diagnostics folder. Launcher fatal messages are also written to `crash_log.txt`. The **Change Folder** control lets you choose a writable location; the choice is saved and reused on subsequent launches. Before a custom folder is selected, diagnostics go to a `crash` folder beside `CruiseNavigator.exe`, with a temporary-folder fallback if needed.
 
-The Windows GUI executable redirects runtime diagnostics to a file rather than opening a separate command window. A crash after selecting Launch can still indicate a separate recompilation issue; the launcher does not repair missing guest functions.
+## Important status note
 
-## Crash diagnostics
-
-The Cruise Navigator log panel includes a **Change Folder** control. Choose any writable folder and the launcher creates:
-
-- `runtime.log`: startup output, runtime messages, fatal errors, registers, host backtrace, and guest call stack
-- `ramdump.bin`: guest RAM snapshot captured when an indirect call cannot be resolved (approximately 24 MiB)
-- `crash_log.txt`: launcher fatal messages, when applicable
-
-The selected folder is saved in `cruise_navigator.cfg` and reused on subsequent launches. The saved folder is activated before the game runtime starts, and the RAM-dump destination is updated to match. Before a custom folder is selected, the default destination is a `crash` folder beside `CruiseNavigator.exe`; if that location is unavailable, startup attempts a Windows temporary folder and displays the resulting location.
+A successful CI build confirms that the generated code, runtime, launcher, and native executable link together. It does not guarantee that every guest function or game subsystem is already implemented correctly; runtime crashes or missing behavior still need to be diagnosed against the gcrecomp runtime.

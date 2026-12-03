@@ -3,104 +3,117 @@ name: Build
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  build-windows:
-    runs-on: windows-latest
+  disc-extractor-test:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Clone gcn-recomp
-        run: git clone https://github.com/ethannicholas/gcn-recomp.git gcn-recomp
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install Ninja
-        run: choco install ninja -y
-
-      - name: Download dtk
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Build and run the synthetic disc extraction test
         shell: bash
         run: |
-          curl -sL -o gcn-recomp/tools/dtk.exe \
-            https://github.com/encounter/decomp-toolkit/releases/latest/download/dtk-windows-x86_64.exe
+          g++ -std=c++20 -Wall -Wextra -Wpedantic \
+            -Isrc tests/mp7_disc_test.cpp src/mp7_disc.cpp \
+            -o mp7-disc-test
+          ./mp7-disc-test
 
-      - name: Download game disc
+  source-check:
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    steps:
+      - name: Check private source access is configured
+        id: check
         shell: bash
         env:
-          GAME_URL: ${{ secrets.GAME_ISO_URL }}
+          SOURCE_TOKEN: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
         run: |
-          if [ -n "$GAME_URL" ]; then
-            echo "Downloading disc..."
-            if curl --fail --location --retry 2 --retry-delay 2 -o game_input.rvz "$GAME_URL" &&
-               [ -s game_input.rvz ] &&
-               gcn-recomp/tools/dtk.exe disc convert game_input.rvz game.iso; then
-              echo "HAVE_DISC=true" >> $GITHUB_ENV
-            else
-              echo "::warning::Disc download or RVZ conversion failed. Falling back to compile-only validation."
-              rm -f game_input.rvz game.iso
-              echo "HAVE_DISC=false" >> $GITHUB_ENV
-            fi
+          if [ -n "$SOURCE_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No GAME_ISO_URL secret - building runtime and launcher compile checks"
-            echo "HAVE_DISC=false" >> $GITHUB_ENV
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The Windows build is skipped until the private generated-source repository and MP7_RECOMP_SOURCE_TOKEN secret are configured. CI does not fetch a disc image or use Dropbox."
           fi
 
-      - name: Configure
-        shell: bash
-        run: |
-          if [ "$HAVE_DISC" == "true" ]; then
-            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-              -DGCN_OPENXR=OFF \
-              -DGCN_TRACE_CALLS=ON \
-              -DGAME_ISO=game.iso
-          else
-            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-              -DGCN_OPENXR=OFF \
-              -DGCN_TRACE_CALLS=ON
-          fi
+  build-windows:
+    needs: source-check
+    if: needs.source-check.outputs.configured == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Check out the public build project
+        uses: actions/checkout@v4
 
-      - name: Build
-        shell: bash
-        run: |
-          if [ "$HAVE_DISC" == "true" ]; then
-            cmake --build build --target CruiseNavigator -j4
-          else
-            cmake --build build --target runtime_check -j4
-          fi
+      - name: Check out private generated MP7 source bundle
+        uses: actions/checkout@v4
+        with:
+          repository: TotallyJustRetro/mp7-recomp-private-sources
+          ref: main
+          token: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+          path: private-mp7-sources
+          persist-credentials: false
 
-      - name: Collect release files
-        if: env.HAVE_DISC == 'true'
+      - name: Extract and validate generated source files
         shell: powershell
         run: |
-          New-Item -ItemType Directory -Force -Path dist
-          Copy-Item build\CruiseNavigator.exe dist\
-
-          # MinGW runtime DLLs
-          $dlls = @("libwinpthread-1.dll","libgcc_s_seh-1.dll","libstdc++-6.dll")
-          $paths = @("C:\mingw64\bin","C:\msys64\mingw64\bin","C:\msys64\usr\bin",
-                     "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin")
-          foreach ($dll in $dlls) {
-            foreach ($p in $paths) {
-              $f = Join-Path $p $dll
-              if (Test-Path $f) { Copy-Item $f dist\; Write-Host "Copied $dll"; break }
-            }
+          $archive = Join-Path $env:GITHUB_WORKSPACE "private-mp7-sources\mp7-gcrecomp-output.zip"
+          if (-not (Test-Path -LiteralPath $archive)) {
+            throw "The private source repository must contain mp7-gcrecomp-output.zip at its root."
           }
 
-          # SDL2
-          $sdl = Get-ChildItem -Path build -Filter SDL2.dll -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($sdl) { Copy-Item $sdl.FullName dist\ }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:GITHUB_WORKSPACE -Force
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          foreach ($name in @("recomp_0000.cpp", "recomp_register.cpp", "recomp_funcs.h", "recomp_common.h")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $generated $name))) {
+              throw "The generated source archive is missing $name."
+            }
+          }
+          Write-Host "Validated private generated source bundle at $generated"
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Ninja
+        run: choco install ninja --yes
+
+      - name: Configure
+        shell: powershell
+        run: |
+          cmake -S . -B build -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
+            "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out"
+
+      - name: Build native Windows executable
+        shell: powershell
+        run: cmake --build build --target CruiseNavigator --parallel 2
+
+      - name: Collect release files
+        shell: powershell
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE "build\CruiseNavigator.exe"
+          if (-not (Test-Path -LiteralPath $exe)) {
+            throw "The build completed without producing CruiseNavigator.exe."
+          }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath $exe -Destination dist
+          Get-ChildItem -Path build -Filter "*.dll" -Recurse -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination dist -Force }
 
           Write-Host "--- dist ---"
-          Get-ChildItem dist
+          Get-ChildItem dist | Format-Table Name, Length
 
-      - name: Upload release
-        if: env.HAVE_DISC == 'true'
+      - name: Upload Windows build
         uses: actions/upload-artifact@v4
         with:
           name: CruiseNavigator-windows
           path: dist/
-          if-no-files-found: warn
+          if-no-files-found: error
