@@ -21,12 +21,15 @@
 #include "mp7_launcher.h"
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace gcrecomp;
@@ -227,18 +230,9 @@ void show_error(const char* title, const std::string& message) {
 
 #ifdef _WIN32
 void host_retrace_hook() {
-    // gcrecomp calls this from its VI-retrace scheduler hook. The guest game
-    // owns the main loop, so this is where the native window queue is serviced.
-    MSG message{};
-    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-        if (message.message == WM_QUIT) {
-            cn_log(0, "Game window closed.");
-            ExitProcess(0);
-        }
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
-    }
-
+    // Guest execution runs on its own host thread. The window's creating
+    // thread pumps Win32 messages independently, so this hook only advances
+    // input/audio state at guest retrace points.
     input::input_update();
     audio::audio_update();
 }
@@ -363,11 +357,45 @@ int main(int argc, char** argv) {
     cn_log(0, "Disc and game data ready. Starting Mario Party 7 at 0x%08X.", dol_entry_point);
     std::printf("[*] Starting Mario Party 7 (GP7E01)...\n");
 
-    // __start initializes the guest CPU state and enters the game's own main
-    // loop. GXEnd presents each completed frame; the VI retrace hook above
-    // continues servicing native input, audio, and window messages.
-    g_func_table.call(dol_entry_point, &g_ctx, &g_mem);
+    // Keep the thread that created the Win32 game window free to pump its
+    // message queue. The recompiled guest can spin during early startup before
+    // it has armed VI retraces, so pumping messages only from g_retrace_hook
+    // makes Windows label the window "Not Responding".
+    std::atomic<bool> guest_finished{false};
+    std::thread guest_thread([&]() {
+        cn_log(0, "[host] Guest execution thread started at 0x%08X.", dol_entry_point);
+        g_func_table.call(dol_entry_point, &g_ctx, &g_mem);
+        guest_finished.store(true, std::memory_order_release);
+    });
 
+    uint64_t previous_dispatch = 0;
+    auto next_watchdog = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!guest_finished.load(std::memory_order_acquire)) {
+        MSG message{};
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            if (message.message == WM_QUIT) {
+                cn_log(0, "Game window close requested.");
+                ExitProcess(0);
+            }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= next_watchdog) {
+            uint32_t last_address = 0;
+            uint32_t last_lr = 0;
+            const uint64_t dispatch = last_dispatch(&last_address, &last_lr);
+            cn_log(0, "[watchdog] Guest still executing; dispatch=%llu last=0x%08X LR=0x%08X%s.",
+                   static_cast<unsigned long long>(dispatch), last_address, last_lr,
+                   dispatch == previous_dispatch ? " (no new indirect dispatch)" : "");
+            previous_dispatch = dispatch;
+            next_watchdog = now + std::chrono::seconds(2);
+        }
+        Sleep(10);
+    }
+
+    guest_thread.join();
     cn_log(2, "The guest entry point returned unexpectedly; shutting down.");
 #ifdef _WIN32
     char diagnostic_log[2048] = {};
