@@ -37,7 +37,13 @@ constexpr uint32_t kWindowHeight = 720;
 void show_error(const char* title, const std::string& message) {
     cn_log_fatal(message.c_str());
 #ifdef _WIN32
-    MessageBoxA(nullptr, message.c_str(), title, MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+    char diagnostic_log[2048] = {};
+    std::string display_message = message;
+    if (launcher_get_diagnostic_log_path(diagnostic_log, static_cast<int>(sizeof(diagnostic_log)))) {
+        display_message += "\n\nDiagnostic log:\n";
+        display_message += diagnostic_log;
+    }
+    MessageBoxA(nullptr, display_message.c_str(), title, MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
 #else
     std::fprintf(stderr, "%s: %s\n", title, message.c_str());
 #endif
