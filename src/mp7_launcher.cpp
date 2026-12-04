@@ -1480,15 +1480,15 @@ static LONG WINAPI cruise_unhandled_exception_filter(EXCEPTION_POINTERS* excepti
 
     char message[2048] = {};
     std::snprintf(message, sizeof(message),
-                  "Cruise Navigator encountered an unhandled Windows exception.\\n\\n"
-                  "Exception code: 0x%08lX\\n"
-                  "Instruction address: %p\\n\\n"
-                  "The launcher is stopping to prevent further damage.\\n"
-                  "Diagnostic log:\\n%s",
+                  "Cruise Navigator encountered an unhandled Windows exception.\n\n"
+                  "Exception code: 0x%08lX\n"
+                  "Instruction address: %p\n\n"
+                  "The launcher is stopping to prevent further damage.\n"
+                  "Diagnostic log:\n%s",
                   static_cast<unsigned long>(code), address, log_path);
 
     if (stderr) {
-        std::fprintf(stderr, "[fatal] %s\\n", message);
+        std::fprintf(stderr, "[fatal] %s\n", message);
         std::fflush(stderr);
     }
     MessageBoxA(nullptr, message, "Cruise Navigator - Fatal Error",
