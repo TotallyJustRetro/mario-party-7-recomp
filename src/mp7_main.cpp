@@ -13,7 +13,7 @@
 #include <SDL.h>
 
 #include "gcrecomp/runtime.h"
-#include "gcrecomp/gx/gx.h"
+#include "gcrecomp/gp/gp.h"
 #include "gcrecomp/hw/gc_hw.h"
 #include "gcrecomp/audio/audio.h"
 #include "gcrecomp/input/input.h"
@@ -23,11 +23,15 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -230,21 +234,141 @@ void show_error(const char* title, const std::string& message) {
 
 #ifdef _WIN32
 void host_retrace_hook() {
-    // Guest execution runs on its own host thread. The window's creating
-    // thread pumps Win32 messages independently, so this hook only advances
-    // input/audio state at guest retrace points.
+    // The GP renderer's window and OpenGL context live on the host thread.
+    // Guest retraces only advance the independent input and audio subsystems.
     input::input_update();
     audio::audio_update();
 }
 #endif
 
+enum class GpuDispatchKind {
+    WriteGather,
+    Sync,
+    ReadGuard,
+};
+
+struct GpuDispatchRequest {
+    GpuDispatchKind kind = GpuDispatchKind::WriteGather;
+    uint32_t size = 0;
+    uint64_t value = 0;
+    uint32_t address = 0;
+    uint32_t length = 0;
+    std::mutex completion_mutex;
+    std::condition_variable completion_cv;
+    bool completed = false;
+};
+
+std::mutex g_gpu_dispatch_mutex;
+std::deque<std::shared_ptr<GpuDispatchRequest>> g_gpu_dispatch_queue;
+std::thread::id g_gpu_render_thread;
+void (*g_original_wgp_write)(uint32_t size, uint64_t value) = nullptr;
+void (*g_original_gp_sync)() = nullptr;
+void (*g_original_read_guard_hook)(uint32_t off, uint32_t len) = nullptr;
+
+void execute_gpu_request(const GpuDispatchRequest& request) {
+    switch (request.kind) {
+    case GpuDispatchKind::WriteGather:
+        if (g_original_wgp_write) g_original_wgp_write(request.size, request.value);
+        break;
+    case GpuDispatchKind::Sync:
+        if (g_original_gp_sync) g_original_gp_sync();
+        break;
+    case GpuDispatchKind::ReadGuard:
+        if (g_original_read_guard_hook)
+            g_original_read_guard_hook(request.address, request.length);
+        break;
+    }
+}
+
+// The guest runs on a worker thread, while SDL3/OpenGL must stay on the
+// thread that created the GP renderer. Synchronous dispatch preserves FIFO
+// ordering and prevents the GPU parser from racing guest-memory writes.
+void dispatch_gpu_request(const std::shared_ptr<GpuDispatchRequest>& request) {
+    if (std::this_thread::get_id() == g_gpu_render_thread) {
+        execute_gpu_request(*request);
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(g_gpu_dispatch_mutex);
+        g_gpu_dispatch_queue.push_back(request);
+    }
+
+    std::unique_lock<std::mutex> lock(request->completion_mutex);
+    request->completion_cv.wait(lock, [&request] { return request->completed; });
+}
+
+void host_wgp_write(uint32_t size, uint64_t value) {
+    auto request = std::make_shared<GpuDispatchRequest>();
+    request->kind = GpuDispatchKind::WriteGather;
+    request->size = size;
+    request->value = value;
+    dispatch_gpu_request(request);
+}
+
+void host_gp_sync() {
+    auto request = std::make_shared<GpuDispatchRequest>();
+    request->kind = GpuDispatchKind::Sync;
+    dispatch_gpu_request(request);
+}
+
+void host_read_guard(uint32_t off, uint32_t len) {
+    auto request = std::make_shared<GpuDispatchRequest>();
+    request->kind = GpuDispatchKind::ReadGuard;
+    request->address = off;
+    request->length = len;
+    dispatch_gpu_request(request);
+}
+
+bool install_gpu_dispatch() {
+    g_gpu_render_thread = std::this_thread::get_id();
+    g_original_wgp_write = g_wgp_write;
+    g_original_gp_sync = g_gp_sync;
+    g_original_read_guard_hook = g_mem.read_guard_hook;
+
+    if (!g_original_wgp_write) {
+        cn_log_fatal("[GX] GP renderer did not install the write-gather FIFO sink.");
+        return false;
+    }
+
+    g_wgp_write = &host_wgp_write;
+    if (g_original_gp_sync) g_gp_sync = &host_gp_sync;
+    if (g_original_read_guard_hook) g_mem.read_guard_hook = &host_read_guard;
+
+    cn_log(0, "[GX] GP FIFO sink installed; GPU parsing/rendering is marshalled to the OpenGL window thread.");
+    return true;
+}
+
+// Called only by the thread that created the GP renderer and its OpenGL context.
+void pump_gpu_dispatch_queue() {
+    if (std::this_thread::get_id() != g_gpu_render_thread) return;
+
+    for (;;) {
+        std::shared_ptr<GpuDispatchRequest> request;
+        {
+            std::lock_guard<std::mutex> lock(g_gpu_dispatch_mutex);
+            if (g_gpu_dispatch_queue.empty()) break;
+            request = std::move(g_gpu_dispatch_queue.front());
+            g_gpu_dispatch_queue.pop_front();
+        }
+
+        execute_gpu_request(*request);
+        {
+            std::lock_guard<std::mutex> lock(request->completion_mutex);
+            request->completed = true;
+        }
+        request->completion_cv.notify_one();
+    }
+}
+
 void shutdown_runtime(bool graphics_ready, bool audio_ready, bool input_ready) {
 #ifdef _WIN32
     g_retrace_hook = nullptr;
 #endif
+    // GP owns SDL3/OpenGL resources and also clears the FIFO/read-guard hooks.
+    if (graphics_ready) gp::shutdown();
     if (input_ready) input::input_shutdown();
     if (audio_ready) audio::audio_shutdown();
-    if (graphics_ready) gx::GXShutdownBackend();
     runtime_shutdown();
 }
 
@@ -330,16 +454,29 @@ int main(int argc, char** argv) {
     cn_log(0, "[DOL] Initial registers: r1=0x%08X r2=0x%08X r13=0x%08X.",
            g_ctx.r[1], g_ctx.r[2], g_ctx.r[13]);
 
-    cn_log(0, "Initializing graphics backend (%ux%u).", kWindowWidth, kWindowHeight);
-    gx::GXInit();
-    if (!gx::GXInitBackend(nullptr, kWindowWidth, kWindowHeight)) {
-        show_error("Cruise Navigator - Graphics Error", "The Direct3D 11 graphics backend could not initialize.");
+    cn_log(0, "Initializing GP GX command-stream renderer (%ux%u).", kWindowWidth, kWindowHeight);
+    const std::string graphics_data_dir = game_root.string();
+    gp::Config graphics_config{};
+    graphics_config.window_width = static_cast<int>(kWindowWidth);
+    graphics_config.window_height = static_cast<int>(kWindowHeight);
+    graphics_config.data_dir = graphics_data_dir.c_str();
+    if (!gp::init(graphics_config)) {
+        gp::shutdown();
+        show_error("Cruise Navigator - Graphics Error",
+                   "The GameCube GP renderer could not initialize its SDL3/OpenGL 3.3 window.");
+        runtime_shutdown();
+        return 1;
+    }
+    if (!install_gpu_dispatch()) {
+        gp::shutdown();
+        show_error("Cruise Navigator - Graphics Error",
+                   "The GP renderer initialized, but its GX write-gather FIFO sink is unavailable.");
         runtime_shutdown();
         return 1;
     }
 
 #ifdef _WIN32
-    if (HWND game_window = FindWindowW(L"gcrecomp", nullptr)) {
+    if (HWND game_window = FindWindowW(nullptr, L"tos-recomp")) {
         SetWindowTextW(game_window, L"Mario Party 7 - Cruise Navigator");
     }
 #endif
@@ -357,10 +494,9 @@ int main(int argc, char** argv) {
     cn_log(0, "Disc and game data ready. Starting Mario Party 7 at 0x%08X.", dol_entry_point);
     std::printf("[*] Starting Mario Party 7 (GP7E01)...\n");
 
-    // Keep the thread that created the Win32 game window free to pump its
-    // message queue. The recompiled guest can spin during early startup before
-    // it has armed VI retraces, so pumping messages only from g_retrace_hook
-    // makes Windows label the window "Not Responding".
+    // The GP renderer and its OpenGL context belong to this host thread. The
+    // guest worker sends FIFO writes through a synchronous queue, allowing this
+    // thread to parse GX commands, draw frames, and pump SDL3 events safely.
     std::atomic<bool> guest_finished{false};
     std::thread guest_thread([&]() {
         cn_log(0, "[host] Guest execution thread started at 0x%08X.", dol_entry_point);
@@ -371,29 +507,31 @@ int main(int argc, char** argv) {
     uint64_t previous_dispatch = 0;
     auto next_watchdog = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!guest_finished.load(std::memory_order_acquire)) {
-        MSG message{};
-        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-            if (message.message == WM_QUIT) {
-                cn_log(0, "Game window close requested.");
-                ExitProcess(0);
-            }
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
+        if (!gp::pump_events()) {
+            cn_log(0, "Game window close requested.");
+            ExitProcess(0);
         }
+        pump_gpu_dispatch_queue();
 
         const auto now = std::chrono::steady_clock::now();
         if (now >= next_watchdog) {
             uint32_t last_address = 0;
             uint32_t last_lr = 0;
             const uint64_t dispatch = last_dispatch(&last_address, &last_lr);
-            cn_log(0, "[watchdog] Guest still executing; dispatch=%llu last=0x%08X LR=0x%08X%s.",
+            const gp::Stats& gpu = gp::stats();
+            cn_log(0, "[watchdog] Guest dispatch=%llu last=0x%08X LR=0x%08X%s; GX commands=%llu draws=%llu vertices=%llu frames=%llu.",
                    static_cast<unsigned long long>(dispatch), last_address, last_lr,
-                   dispatch == previous_dispatch ? " (no new indirect dispatch)" : "");
+                   dispatch == previous_dispatch ? " (no new indirect dispatch)" : "",
+                   static_cast<unsigned long long>(gpu.commands),
+                   static_cast<unsigned long long>(gpu.draws),
+                   static_cast<unsigned long long>(gpu.vertices),
+                   static_cast<unsigned long long>(gp::frames_presented()));
             previous_dispatch = dispatch;
             next_watchdog = now + std::chrono::seconds(2);
         }
-        Sleep(10);
+        Sleep(1);
     }
+    pump_gpu_dispatch_queue();
 
     guest_thread.join();
     cn_log(2, "The guest entry point returned unexpectedly; shutting down.");

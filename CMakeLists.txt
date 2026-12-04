@@ -18,6 +18,16 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
+# The final executable uses SDL3's GP module to consume raw GX FIFO commands.
+# Compile-only matrix jobs do not need SDL3, so keep their configuration lean.
+set(MP7_BUILD_GROUP "" CACHE STRING
+    "Compile-only source group (dol or rel-N); empty builds the full executable")
+if(MP7_BUILD_GROUP)
+    set(GCRECOMP_FETCH_SDL3 OFF CACHE BOOL "" FORCE)
+else()
+    set(GCRECOMP_FETCH_SDL3 ON CACHE BOOL "" FORCE)
+endif()
+
 include(FetchContent)
 
 # Fetch the runtime/toolkit used to generate this project's recompiled C++.
@@ -25,7 +35,6 @@ include(FetchContent)
 set(GCRECOMP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(GCRECOMP_BUILD_RUNTIME ON CACHE BOOL "" FORCE)
 set(GCRECOMP_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
-set(GCRECOMP_FETCH_SDL3 OFF CACHE BOOL "" FORCE)
 set(GCRECOMP_OVERLAY OFF CACHE BOOL "" FORCE)
 set(GCRECOMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -34,8 +43,8 @@ FetchContent_Declare(gcrecomp
     GIT_TAG 4da822cee8bfb590723823cba312ceb418346308)
 FetchContent_MakeAvailable(gcrecomp)
 
-# SDL2 is needed only by the final desktop executable. Compile-only matrix
-# jobs build the generated object files and do not need the SDL development kit.
+# SDL2 remains the launcher's configuration UI dependency. The game renderer
+# is gcrecomp_gp, which uses SDL3 and is enabled only for the final link build.
 if(NOT MP7_BUILD_GROUP)
     if(NOT SDL2_DIR)
         message(FATAL_ERROR
@@ -159,6 +168,7 @@ if(NOT MP7_BUILD_GROUP)
     target_link_libraries(CruiseNavigator PRIVATE
         gcrecomp_runtime
         gcrecomp_gx
+        gcrecomp_gp
         gcrecomp_audio
         gcrecomp_input
         SDL2::SDL2
