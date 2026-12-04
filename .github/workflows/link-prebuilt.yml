@@ -45,6 +45,23 @@ jobs:
             if (-not (Test-Path -LiteralPath (Join-Path $generated $name))) { throw "Missing generated source: $name" }
           }
 
+      - name: Locate stalled guest function in generated sources
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -Path $generated -Recurse -File -Include "*.cpp", "*.h"
+          foreach ($needle in @("800B4FD8", "800BA65C")) {
+            Write-Host "===== Searching generated source for $needle ====="
+            $matches = @($files | Select-String -Pattern $needle -SimpleMatch)
+            if ($matches.Count -eq 0) {
+              Write-Host "No literal hex match for $needle."
+            } else {
+              foreach ($match in $matches | Select-Object -First 20) {
+                Write-Host ("{0}:{1}: {2}" -f $match.Path, $match.LineNumber, $match.Line.Trim())
+              }
+            }
+          }
+
       # Eight standard-release object groups already completed in Run #61.
       - name: Download DOL objects from Run 61
         uses: actions/download-artifact@v4
