@@ -138,6 +138,20 @@ jobs:
           foreach ($hit in $references | Select-Object -First 100) {
             "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
           }
+          "" | Add-Content -LiteralPath $result
+          "===== Writes to interrupt-handler globals =====" | Add-Content -LiteralPath $result
+          foreach ($offset in @("-28100", "-28104", "-28108", "-28116", "-28120", "-28124")) {
+            "----- r13 $offset -----" | Add-Content -LiteralPath $result
+            $pattern = 'MEM_WRITE(?:8|16|32)\(ctx->r\[13\] \+ ' + [regex]::Escape($offset) + ','
+            $hits = @($files | Select-String -Pattern $pattern)
+            foreach ($hit in $hits | Select-Object -First 30) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+            }
+            if ($hits.Count -eq 0) { "No stores found." | Add-Content -LiteralPath $result }
+          }
           $register = Join-Path $generated "recomp_register.cpp"
           "===== Function registration near target =====" | Add-Content -LiteralPath $result
           $registrationHits = @(Select-String -Path $register -Pattern "800ACB9C" -SimpleMatch)
