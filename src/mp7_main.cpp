@@ -169,9 +169,9 @@ int main(int argc, char** argv) {
     launcher_get_diagnostic_log_path(diagnostic_log, static_cast<int>(sizeof(diagnostic_log)));
     char stopped_message[4096] = {};
     std::snprintf(stopped_message, sizeof(stopped_message),
-                  "Mario Party 7 stopped because its guest entry point returned unexpectedly.\\n\\n"
-                  "This usually means the guest startup did not reach its normal game loop.\\n\\n"
-                  "Diagnostic log:\\n%s",
+                  "Mario Party 7 stopped because its guest entry point returned unexpectedly.\n\n"
+                  "This usually means the guest startup did not reach its normal game loop.\n\n"
+                  "Diagnostic log:\n%s",
                   diagnostic_log[0] ? diagnostic_log : "runtime.log (location unavailable)");
     MessageBoxA(nullptr, stopped_message, "Cruise Navigator - Game Stopped",
                 MB_OK | MB_ICONWARNING | MB_SYSTEMMODAL);
