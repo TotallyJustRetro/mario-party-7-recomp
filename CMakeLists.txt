@@ -1,45 +1,180 @@
-cmake_minimum_required(VERSION 3.20)
-project(CruiseNavigator C CXX)
+cmake_minimum_required(VERSION 3.29)
+cmake_policy(SET CMP0091 NEW)
+project(CruiseNavigator LANGUAGES C CXX)
 
-# Patch the upstream runtime's desktop entry point so it invokes Cruise Navigator
-# before trying to boot the game. The patch is idempotent and fails clearly if the
-# upstream entry point changes rather than silently producing an unlaunched executable.
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-set(GCN_RUNTIME_MAIN "${CMAKE_SOURCE_DIR}/gcn-recomp/runtime/main.cpp")
-if(NOT EXISTS "${GCN_RUNTIME_MAIN}")
-  message(FATAL_ERROR "gcn-recomp/runtime/main.cpp was not found. Clone the gcn-recomp submodule before configuring.")
-endif()
-execute_process(
-  COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/patch_gcn_launcher.py" "${GCN_RUNTIME_MAIN}"
-  RESULT_VARIABLE GCN_LAUNCHER_PATCH_RESULT)
-if(NOT GCN_LAUNCHER_PATCH_RESULT EQUAL 0)
-  message(FATAL_ERROR "Could not connect Cruise Navigator to the gcn-recomp runtime entry point.")
+if(NOT WIN32)
+    message(FATAL_ERROR "Cruise Navigator currently builds its native desktop port for Windows only.")
 endif()
 
-add_subdirectory(gcn-recomp)
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-gcn_add_game(
-  NAME         CruiseNavigator
-  TITLE        "Mario Party 7"
-  LABEL        "Cruise Navigator"
-  DISC_ID      GP7E01
-  DOL_SHA1     d4e5a0f8b4b1a6b6ab67d0514b7696e64072167e
-  SYMBOLS      ${CMAKE_SOURCE_DIR}/analysis/symbols.txt
-  TABLES       ${CMAKE_SOURCE_DIR}/recomp
-  SOURCES
-    ${CMAKE_SOURCE_DIR}/src/mp7_shims.c
-    ${CMAKE_SOURCE_DIR}/src/mp7_launcher.cpp
-  FPS          60)
+# Static MSVC runtime: the downloadable folder should not depend on a separate
+# Visual C++ redistributable installation.
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
 
-# The desktop executable exists only when a valid game image was supplied.
-# In compile-only CI builds, runtime_check still validates the runtime and launcher sources.
-if(TARGET CruiseNavigator)
-  # Rename the output binary to CruiseNavigator(.exe).
-  set_target_properties(CruiseNavigator PROPERTIES OUTPUT_NAME "CruiseNavigator")
+include(FetchContent)
 
-  # The native launcher uses Windows file/folder dialogs. Hide the console and use WinMain.
-  if(WIN32)
-    set_target_properties(CruiseNavigator PROPERTIES WIN32_EXECUTABLE TRUE)
-    target_link_libraries(CruiseNavigator PRIVATE comdlg32 shell32 ole32)
-  endif()
+# Fetch the runtime/toolkit used to generate this project's recompiled C++.
+# Pin the revision so a future upstream API change cannot silently break MP7.
+set(GCRECOMP_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(GCRECOMP_BUILD_RUNTIME ON CACHE BOOL "" FORCE)
+set(GCRECOMP_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+set(GCRECOMP_FETCH_SDL3 OFF CACHE BOOL "" FORCE)
+set(GCRECOMP_OVERLAY OFF CACHE BOOL "" FORCE)
+set(GCRECOMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(gcrecomp
+    GIT_REPOSITORY https://github.com/To-Recomp/gcrecomp.git
+    GIT_TAG 4da822cee8bfb590723823cba312ceb418346308)
+FetchContent_MakeAvailable(gcrecomp)
+
+# SDL2 is needed only by the final desktop executable. Compile-only matrix
+# jobs build the generated object files and do not need the SDL development kit.
+if(NOT MP7_BUILD_GROUP)
+    if(NOT SDL2_DIR)
+        message(FATAL_ERROR
+            "SDL2 was not found. Download SDL2-devel-2.32.10-VC.zip, extract it, "
+            "and pass -DSDL2_DIR=<SDL2-2.32.10>/cmake.")
+    endif()
+    find_package(SDL2 REQUIRED CONFIG COMPONENTS SDL2 SDL2main)
+endif()
+
+# The generated game source is deliberately not stored in this public repo.
+# CI checks out the matching private source bundle and passes this directory in.
+set(MP7_RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/mp7-gcrecomp-out" CACHE PATH
+    "Directory containing the privately stored MP7 gcrecomp output")
+
+foreach(required_file IN ITEMS recomp_0000.cpp recomp_register.cpp recomp_funcs.h recomp_common.h)
+    if(NOT EXISTS "${MP7_RECOMP_DIR}/${required_file}")
+        message(FATAL_ERROR
+            "Missing ${required_file} in MP7_RECOMP_DIR='${MP7_RECOMP_DIR}'. "
+            "Extract the private mp7-gcrecomp-output.zip archive or pass -DMP7_RECOMP_DIR=<path>.")
+    endif()
+endforeach()
+
+file(GLOB MP7_DOL_SOURCES CONFIGURE_DEPENDS
+    "${MP7_RECOMP_DIR}/recomp_[0-9]*.cpp")
+file(GLOB MP7_REL_SOURCES CONFIGURE_DEPENDS
+    "${MP7_RECOMP_DIR}/rel_*.cpp")
+
+if(NOT MP7_DOL_SOURCES)
+    message(FATAL_ERROR "No recomp_####.cpp files were found in '${MP7_RECOMP_DIR}'.")
+endif()
+if(NOT MP7_REL_SOURCES)
+    message(FATAL_ERROR "No rel_*.cpp files were found in '${MP7_RECOMP_DIR}'.")
+endif()
+
+set(MP7_BUILD_GROUP "" CACHE STRING
+    "Compile-only source group (dol or rel-N); empty builds the full executable")
+set(MP7_GROUP_MANIFEST "" CACHE FILEPATH
+    "Absolute-path source manifest created by tools/partition_generated_sources.py")
+set(MP7_EXTERNAL_GAME_OBJECTS_DIR "" CACHE PATH
+    "Directory containing precompiled generated game .obj files for the final link")
+
+if(MP7_BUILD_GROUP AND MP7_EXTERNAL_GAME_OBJECTS_DIR)
+    message(FATAL_ERROR "MP7_BUILD_GROUP and MP7_EXTERNAL_GAME_OBJECTS_DIR are mutually exclusive.")
+endif()
+
+if(MP7_BUILD_GROUP)
+    if(NOT EXISTS "${MP7_GROUP_MANIFEST}")
+        message(FATAL_ERROR
+            "MP7_GROUP_MANIFEST is required for compile group '${MP7_BUILD_GROUP}'.")
+    endif()
+    file(STRINGS "${MP7_GROUP_MANIFEST}" MP7_SELECTED_GAME_SOURCES)
+    if(NOT MP7_SELECTED_GAME_SOURCES)
+        message(FATAL_ERROR "The source manifest for '${MP7_BUILD_GROUP}' is empty.")
+    endif()
+    message(STATUS
+        "Building generated source group '${MP7_BUILD_GROUP}' "
+        "with ${MP7_SELECTED_GAME_SOURCES}")
+else()
+    set(MP7_SELECTED_GAME_SOURCES
+        ${MP7_DOL_SOURCES}
+        ${MP7_REL_SOURCES}
+        "${MP7_RECOMP_DIR}/recomp_register.cpp")
+endif()
+
+# A normal local build compiles an OBJECT library. The parallel CI experiment
+# can instead supply prebuilt object files collected from independent matrix
+# jobs. In either case objects are passed directly to the final executable so
+# REL static registration initializers cannot be discarded by archive linking.
+if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
+    file(GLOB_RECURSE MP7_PREBUILT_GAME_OBJECTS CONFIGURE_DEPENDS
+        "${MP7_EXTERNAL_GAME_OBJECTS_DIR}/*.obj")
+    if(NOT MP7_PREBUILT_GAME_OBJECTS)
+        message(FATAL_ERROR
+            "No prebuilt game object files found under '${MP7_EXTERNAL_GAME_OBJECTS_DIR}'.")
+    endif()
+    set(MP7_GAME_OBJECTS ${MP7_PREBUILT_GAME_OBJECTS})
+else()
+    add_library(mp7_recompiled_game OBJECT ${MP7_SELECTED_GAME_SOURCES})
+    target_include_directories(mp7_recompiled_game PRIVATE
+        "${MP7_RECOMP_DIR}"
+        "${gcrecomp_SOURCE_DIR}/include")
+
+    # This project uses ordinary C++20 translation units, not named C++ modules.
+    set_property(TARGET mp7_recompiled_game PROPERTY CXX_SCAN_FOR_MODULES OFF)
+
+    # Compile-only matrix jobs need the public runtime headers but do not need
+    # to build/link the runtime libraries on every worker. The final executable
+    # link job builds and links those libraries once.
+    if(NOT MP7_BUILD_GROUP)
+        target_link_libraries(mp7_recompiled_game PRIVATE
+            gcrecomp_runtime
+            gcrecomp_gx
+            gcrecomp_audio
+            gcrecomp_input)
+    endif()
+
+    if(MSVC)
+        target_compile_options(mp7_recompiled_game PRIVATE /W0 /bigobj)
+    else()
+        target_compile_options(mp7_recompiled_game PRIVATE
+            -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
+    endif()
+    set(MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_recompiled_game>)
+endif()
+
+# Compile-only matrix jobs stop after mp7_recompiled_game. Link mode has an
+# empty MP7_BUILD_GROUP and combines all downloaded objects into CruiseNavigator.
+if(NOT MP7_BUILD_GROUP)
+    add_executable(CruiseNavigator WIN32
+        src/mp7_main.cpp
+        src/mp7_disc.cpp
+        src/mp7_launcher.cpp
+        ${MP7_GAME_OBJECTS})
+
+    set_property(TARGET CruiseNavigator PROPERTY CXX_SCAN_FOR_MODULES OFF)
+
+    target_include_directories(CruiseNavigator PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${MP7_RECOMP_DIR}")
+
+    target_link_libraries(CruiseNavigator PRIVATE
+        gcrecomp_runtime
+        gcrecomp_gx
+        gcrecomp_audio
+        gcrecomp_input
+        SDL2::SDL2main
+        SDL2::SDL2
+        comdlg32
+        shell32
+        ole32)
+
+    set_target_properties(CruiseNavigator PROPERTIES
+        OUTPUT_NAME "CruiseNavigator"
+        WIN32_EXECUTABLE TRUE)
+
+    add_custom_command(TARGET CruiseNavigator POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:SDL2::SDL2>"
+            "$<TARGET_FILE_DIR:CruiseNavigator>"
+        COMMENT "Copying SDL2 runtime DLL beside CruiseNavigator"
+        VERBATIM)
 endif()
