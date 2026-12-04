@@ -1161,6 +1161,21 @@ static bool prepare_disc_in_launcher(const char* disc_image,
             std::lock_guard<std::mutex> lock(shared.mutex);
             done = shared.done;
         }
+        // A Windows exception can terminate the worker thread without unwinding
+        // through its C++ lambda (for example, a stack overflow). Detect that
+        // case so the launcher does not wait forever for shared.done.
+        if (!done && WaitForSingleObject(worker.native_handle(), 0) == WAIT_OBJECT_0) {
+            std::lock_guard<std::mutex> lock(shared.mutex);
+            if (!shared.done) {
+                shared.succeeded = false;
+                shared.error =
+                    "The disc-preparation worker stopped unexpectedly. Check crash/runtime.log for details.";
+                shared.stage = "Preparation worker stopped";
+                shared.current_file = shared.error;
+                shared.done = true;
+            }
+            done = true;
+        }
         if (done) break;
         SDL_Delay(16);
     }
@@ -1504,7 +1519,7 @@ static LONG WINAPI cruise_unhandled_exception_filter(EXCEPTION_POINTERS* excepti
                   "Cruise Navigator encountered an unhandled Windows exception.\n\n"
                   "Exception code: 0x%08lX\n"
                   "Instruction address: %p\n\n"
-                  "The launcher is stopping to prevent further damage.\n"
+                  "The failing thread was stopped. The launcher may remain open, but this operation cannot continue.\n"
                   "Diagnostic log:\n%s",
                   static_cast<unsigned long>(code), address, log_path);
 
