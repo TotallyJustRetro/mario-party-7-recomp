@@ -46,12 +46,13 @@ jobs:
     needs: source-check
     if: needs.source-check.outputs.configured == 'true'
     runs-on: windows-latest
-    timeout-minutes: 360
+    timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 1
       matrix:
-        group: [dol, rel-0, rel-1, rel-2, rel-3, rel-4, rel-5, rel-6, rel-7]
+        # Diagnostic retry: isolate rel-5 instead of rerunning the eight successful groups.
+        group: [rel-5]
     name: Compile generated ${{ matrix.group }}
     steps:
       - name: Check out public build project
@@ -103,11 +104,67 @@ jobs:
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" "-DMP7_BUILD_GROUP=${{ matrix.group }}" "-DMP7_GROUP_MANIFEST=$env:GITHUB_WORKSPACE\build-source-group.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Compile generated game objects
+      - name: Compile generated game objects with single-worker diagnostics
         shell: powershell
         run: |
-          cmake --build build --target mp7_recompiled_game --parallel 2 --verbose
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ErrorActionPreference = "Stop"
+          $stdout = Join-Path $env:RUNNER_TEMP "rel5-build.stdout.log"
+          $stderr = Join-Path $env:RUNNER_TEMP "rel5-build.stderr.log"
+          Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
+
+          Write-Host "Starting rel-5 with exactly one Ninja worker."
+          Write-Host "Compiler monitoring interval: 30 seconds."
+          $started = Get-Date
+          $lastCpuByPid = @{}
+          $lastStdoutLength = 0
+          $build = Start-Process -FilePath "cmake.exe" -ArgumentList "--build build --target mp7_recompiled_game --parallel 1 --verbose" -NoNewWindow -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+
+          while ($true) {
+            $build.Refresh()
+            if ($build.HasExited) { break }
+
+            $elapsed = [math]::Round(((Get-Date) - $started).TotalMinutes, 1)
+            Write-Host "HEARTBEAT elapsed=$elapsed min; build PID=$($build.Id); build still running."
+
+            $processes = @(Get-Process -Name cl, ninja, cmake -ErrorAction SilentlyContinue)
+            if ($processes.Count -eq 0) {
+              Write-Host "No cl.exe, ninja.exe, or cmake.exe process was visible in this sample."
+            }
+            foreach ($process in $processes) {
+              $cpuSeconds = 0.0
+              try { $cpuSeconds = [double]$process.CPU } catch {}
+              $delta = 0.0
+              if ($lastCpuByPid.ContainsKey($process.Id)) {
+                $delta = $cpuSeconds - [double]$lastCpuByPid[$process.Id]
+              }
+              $lastCpuByPid[$process.Id] = $cpuSeconds
+              $memoryMiB = [math]::Round($process.WorkingSet64 / 1MB, 1)
+              Write-Host ("PROCESS name={0} pid={1} cpu_total={2:N1}s cpu_last_30s={3:N1}s memory={4:N1}MiB threads={5}" -f $process.ProcessName, $process.Id, $cpuSeconds, $delta, $memoryMiB, $process.Threads.Count)
+            }
+
+            if (Test-Path -LiteralPath $stdout) {
+              $length = (Get-Item -LiteralPath $stdout).Length
+              if ($length -gt $lastStdoutLength) {
+                Write-Host "Latest compiler/build output:"
+                Get-Content -LiteralPath $stdout -Tail 8
+                $lastStdoutLength = $length
+              }
+            }
+            if (Test-Path -LiteralPath $stderr) {
+              $stderrLength = (Get-Item -LiteralPath $stderr).Length
+              if ($stderrLength -gt 0) {
+                Write-Host "Latest stderr output:"
+                Get-Content -LiteralPath $stderr -Tail 8
+              }
+            }
+            Start-Sleep -Seconds 30
+          }
+
+          $build.Refresh()
+          Write-Host "Build process exited with code $($build.ExitCode)."
+          if (Test-Path -LiteralPath $stdout) { Get-Content -LiteralPath $stdout }
+          if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr }
+          if ($build.ExitCode -ne 0) { exit $build.ExitCode }
 
       - name: Upload generated object files
         uses: actions/upload-artifact@v4
@@ -117,7 +174,9 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  # This branch is a one-group diagnostic retry, so the full 517-object link is intentionally skipped.
   link:
+    if: ${{ false }}
     needs: compile-generated
     runs-on: windows-latest
     timeout-minutes: 360
