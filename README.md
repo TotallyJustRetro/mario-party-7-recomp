@@ -20,7 +20,7 @@ The token only allows Actions to read the private source repository. It is not a
 
 ## Local build (Windows)
 
-Requirements: Visual Studio 2022 with the Desktop development with C++ workload, CMake 3.20+, Ninja, and the [SDL2 2.32.10 Visual C development package](https://www.libsdl.org/release/SDL2-devel-2.32.10-VC.zip) (x64). Extract the SDL2 package somewhere local.
+Requirements: Visual Studio 2022 with the Desktop development with C++ workload, CMake 3.29+, Ninja, LLVM's `lld-link`, `sccache`, and the [SDL2 2.32.10 Visual C development package](https://www.libsdl.org/release/SDL2-devel-2.32.10-VC.zip) (x64). Extract the SDL2 and LLVM packages somewhere local. Install sccache with `winget install Mozilla.sccache`.
 
 ```powershell
 git clone https://github.com/TotallyJustRetro/mario-party-7-recomp.git
@@ -33,11 +33,16 @@ Expand-Archive .\private-mp7-sources\mp7-gcrecomp-output.zip -DestinationPath .
 cmake -S . -B build -G Ninja `
   -DCMAKE_BUILD_TYPE=Release `
   -DMP7_RECOMP_DIR="$PWD\mp7-gcrecomp-out" `
-  -DSDL2_DIR="C:\Libraries\SDL2-2.32.10\cmake"
+  -DSDL2_DIR="C:\Libraries\SDL2-2.32.10\cmake" `
+  -DCMAKE_C_COMPILER_LAUNCHER=sccache `
+  -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
+  -DCMAKE_LINKER_TYPE=LLD `
+  -DCMAKE_C_USING_LINKER_LLD="C:\Program Files\LLVM\bin\lld-link.exe" `
+  -DCMAKE_CXX_USING_LINKER_LLD="C:\Program Files\LLVM\bin\lld-link.exe"
 cmake --build build --target CruiseNavigator --parallel 2
 ```
 
-CMake fetches the pinned gcrecomp revision and uses the supplied prebuilt SDL2 package. The build copies `SDL2.dll` beside `CruiseNavigator.exe`. The generated MP7 source is consumed from `mp7-gcrecomp-out`; it is not copied into the public repository.
+CMake fetches the pinned gcrecomp revision, uses the supplied prebuilt SDL2 package, selects LLVM's `lld-link` for the final Windows link, and uses sccache to reuse C/C++ compilation results. The build copies `SDL2.dll` beside `CruiseNavigator.exe`. The generated MP7 source is consumed from `mp7-gcrecomp-out`; it is not copied into the public repository.
 
 ## First launch
 
