@@ -610,7 +610,7 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
                           "Press OK to begin. The launcher will stay open and show the current file, "
                           "progress bar, and live log.",
                           game_root);
-            const int answer = MessageBoxA(win, message, "Cruise Navigator - Prepare Game",
+            const int answer = MessageBoxA(nullptr, message, "Cruise Navigator - Prepare Game",
                                            MB_OKCANCEL | MB_ICONINFORMATION);
             if (answer != IDOK) {
                 cn_log(0, "Game-data preparation cancelled by user.");
