@@ -26,6 +26,9 @@
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <mutex>
+#include <thread>
+#include <exception>
 
 // ── config ───────────────────────────────────────────────────────────────────
 
@@ -866,11 +869,9 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
 struct DiscProgressView {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
-    bool closed = false;
     bool finished = false;
     bool failed = false;
     Uint32 last_tick = 0;
-    Uint32 last_render_tick = 0;
     float animation = 0.0f;
     uint64_t bytes_completed = 0;
     uint64_t bytes_total = 0;
@@ -883,8 +884,22 @@ struct DiscProgressView {
     std::string error;
 };
 
+struct DiscPreparationShared {
+    std::mutex mutex;
+    bool done = false;
+    bool succeeded = false;
+    bool extracted_now = false;
+    uint64_t bytes_completed = 0;
+    uint64_t bytes_total = 0;
+    size_t files_completed = 0;
+    size_t files_total = 0;
+    std::string stage = "Starting";
+    std::string current_file;
+    std::string error;
+};
+
 static void render_disc_progress(DiscProgressView& view) {
-    if (view.closed || !view.renderer) return;
+    if (!view.renderer) return;
 
     const int W = 820, H = 560;
     const Uint32 now = SDL_GetTicks();
@@ -967,10 +982,12 @@ static void render_disc_progress(DiscProgressView& view) {
     }
     if (drawn == 0) draw_str(rend, 32, 376, "Waiting for disc preparation...", C_DIM, 1);
 
-    draw_str(rend, 22, H - 26,
-             view.failed ? "Preparation failed - review the log, then close this window."
-                         : "Keep Cruise Navigator open while the game data is prepared.",
-             view.failed ? C_RED : C_DIM, 1);
+    const char* hint = view.failed
+        ? "Preparation failed - press Enter to return to launcher."
+        : (view.finished
+            ? "Preparation complete - press ENTER to launch, ESC to return."
+            : "Preparing game data - the launcher will remain open.");
+    draw_str(rend, 22, H - 26, hint, view.failed ? C_RED : C_DIM, 1);
     SDL_RenderPresent(rend);
 }
 
@@ -981,38 +998,28 @@ static void update_disc_progress(void* user_data,
                                  size_t completed_files,
                                  size_t total_files,
                                  const char* current_file) {
-    DiscProgressView* view = static_cast<DiscProgressView*>(user_data);
-    if (!view) return;
+    DiscPreparationShared* shared = static_cast<DiscPreparationShared*>(user_data);
+    if (!shared) return;
 
-    view->stage = stage ? stage : "Preparing game data";
-    view->bytes_completed = completed_bytes;
-    view->bytes_total = total_bytes;
-    view->files_completed = completed_files;
-    view->files_total = total_files;
-    view->current_file = current_file ? current_file : "";
+    // The worker thread only copies progress data. All SDL drawing and event
+    // handling stays on the launcher's main/UI thread.
+    std::lock_guard<std::mutex> lock(shared->mutex);
+    shared->stage = stage ? stage : "Preparing game data";
+    shared->bytes_completed = completed_bytes;
+    shared->bytes_total = total_bytes;
+    shared->files_completed = completed_files;
+    shared->files_total = total_files;
+    shared->current_file = current_file ? current_file : "";
+}
 
-    if (view->stage != view->last_logged_stage) {
-        cn_log(0, "[prepare] %s", view->stage.c_str());
-        view->last_logged_stage = view->stage;
-    }
-    if (!view->current_file.empty() && view->current_file != view->last_logged_file &&
-        (completed_files == 0 || completed_files % 25 == 0 || completed_files == total_files)) {
-        cn_log(0, "[disc] %s (%zu/%zu)", view->current_file.c_str(),
-               completed_files, total_files);
-        view->last_logged_file = view->current_file;
-    }
-
-    SDL_Event event;
-    while (SDL_PollEvent(&event)) {
-        // Keep the launcher-owned window alive while extraction is in progress.
-        // Input is handled again by the launcher after preparation returns.
-        (void)event;
-    }
-    const Uint32 now = SDL_GetTicks();
-    if (view->last_render_tick == 0 || now - view->last_render_tick >= 80) {
-        view->last_render_tick = now;
-        render_disc_progress(*view);
-    }
+static void copy_progress_state(DiscProgressView& view, DiscPreparationShared& shared) {
+    std::lock_guard<std::mutex> lock(shared.mutex);
+    view.stage = shared.stage;
+    view.bytes_completed = shared.bytes_completed;
+    view.bytes_total = shared.bytes_total;
+    view.files_completed = shared.files_completed;
+    view.files_total = shared.files_total;
+    view.current_file = shared.current_file;
 }
 
 static bool prepare_disc_in_launcher(const char* disc_image,
@@ -1041,65 +1048,153 @@ static bool prepare_disc_in_launcher(const char* disc_image,
     view.window = window;
     view.renderer = renderer;
     view.last_tick = SDL_GetTicks();
-    view.last_render_tick = view.last_tick;
 
+    DiscPreparationShared shared;
     SDL_SetWindowTitle(window, "Cruise Navigator - Preparing Mario Party 7");
     cn_log(0, "Preparing Mario Party 7 game files from: %s", disc_image);
     cn_log(0, "Destination: %s", game_root);
-    render_disc_progress(view);
 
-    bool extracted_now = false;
-    std::string extraction_error;
-    const bool ok = mp7_prepare_disc_files(image_path, data_root, &extracted_now,
-                                           &extraction_error, update_disc_progress, &view);
-    view.finished = true;
-    view.failed = !ok;
-    if (ok) {
-        view.stage = "Preparation complete";
-        view.bytes_completed = view.bytes_total;
-        view.files_completed = view.files_total;
-        view.current_file = extracted_now ? "Game files are ready. Starting Mario Party 7..." :
-                                            "Existing game-data cache is ready.";
-        cn_log(0, "Game data preparation completed successfully.");
-        render_disc_progress(view);
-        SDL_Delay(500);
-        SDL_SetWindowTitle(window, "Cruise Navigator - Mario Party 7");
-        return true;
-    }
+    std::thread worker([&]() {
+        bool extracted = false;
+        std::string error;
+        bool succeeded = false;
+        try {
+            succeeded = mp7_prepare_disc_files(image_path, data_root, &extracted,
+                                               &error, update_disc_progress, &shared);
+        } catch (const std::exception& exception) {
+            error = std::string("Unexpected error during disc preparation: ") + exception.what();
+        } catch (...) {
+            error = "Unknown exception during disc preparation.";
+        }
 
-    view.stage = "Preparation failed";
-    view.error = extraction_error;
-    view.current_file = extraction_error;
-    cn_log(2, "Disc preparation failed: %s", extraction_error.c_str());
-    render_disc_progress(view);
+        {
+            std::lock_guard<std::mutex> lock(shared.mutex);
+            shared.succeeded = succeeded;
+            shared.extracted_now = extracted;
+            shared.error = error;
+            shared.done = true;
+            if (!succeeded && shared.stage != "Preparation failed") {
+                shared.stage = "Preparation failed";
+                shared.current_file = error;
+            }
+            if (succeeded) {
+                shared.stage = "Preparation complete";
+                shared.bytes_completed = shared.bytes_total;
+                shared.files_completed = shared.files_total;
+                shared.current_file = extracted
+                    ? "Game files are ready. Starting Mario Party 7..."
+                    : "Existing game-data cache is ready.";
+            }
+        }
+    });
 
-    // Keep the same launcher window visible until the user acknowledges the error.
-    bool acknowledged = false;
-    while (!acknowledged) {
+    bool last_close_request = false;
+    while (true) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_KEYDOWN &&
-                (event.key.keysym.sym == SDLK_RETURN || event.key.keysym.sym == SDLK_ESCAPE)) {
-                acknowledged = true;
+            if (event.type == SDL_QUIT ||
+                (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE)) {
+                // Do not destroy the launcher while the background operation owns
+                // the preparation state. Finish the task and then return control.
+                last_close_request = true;
+            }
+        }
+
+        copy_progress_state(view, shared);
+        if (view.stage != view.last_logged_stage) {
+            cn_log(0, "[prepare] %s", view.stage.c_str());
+            view.last_logged_stage = view.stage;
+        }
+        if (!view.current_file.empty() && view.current_file != view.last_logged_file &&
+            (view.files_completed == 0 || view.files_completed % 25 == 0 ||
+             view.files_completed == view.files_total)) {
+            cn_log(0, "[disc] %s (%zu/%zu)", view.current_file.c_str(),
+                   view.files_completed, view.files_total);
+            view.last_logged_file = view.current_file;
+        }
+
+        render_disc_progress(view);
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(shared.mutex);
+            done = shared.done;
+        }
+        if (done) break;
+        SDL_Delay(16);
+    }
+
+    worker.join();
+    bool succeeded = false;
+    bool extracted_now = false;
+    std::string preparation_error;
+    {
+        std::lock_guard<std::mutex> lock(shared.mutex);
+        succeeded = shared.succeeded;
+        extracted_now = shared.extracted_now;
+        preparation_error = shared.error;
+        copy_progress_state(view, shared);
+    }
+
+    view.finished = true;
+    view.failed = !succeeded;
+    if (succeeded) {
+        view.stage = "Preparation complete";
+        view.current_file = extracted_now
+            ? "Game files are prepared. You can now launch Mario Party 7."
+            : "Existing game-data cache is ready.";
+        cn_log(0, "Game data preparation completed successfully.");
+    } else {
+        view.stage = "Preparation failed";
+        view.error = preparation_error;
+        view.current_file = preparation_error;
+        cn_log(2, "Disc preparation failed: %s",
+               preparation_error.empty() ? "Unknown preparation error." : preparation_error.c_str());
+    }
+    render_disc_progress(view);
+
+    // Keep the same launcher window open until the user chooses what to do.
+    bool finished_interaction = false;
+    bool launch_game = false;
+    while (!finished_interaction) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_KEYDOWN) {
+                if (succeeded && (event.key.keysym.sym == SDLK_RETURN ||
+                                  event.key.keysym.sym == SDLK_KP_ENTER)) {
+                    launch_game = true;
+                    finished_interaction = true;
+                } else if (event.key.keysym.sym == SDLK_ESCAPE ||
+                           (!succeeded && (event.key.keysym.sym == SDLK_RETURN ||
+                                           event.key.keysym.sym == SDLK_KP_ENTER))) {
+                    finished_interaction = true;
+                }
             } else if (event.type == SDL_MOUSEBUTTONDOWN &&
                        event.button.button == SDL_BUTTON_LEFT) {
-                acknowledged = true;
+                if (succeeded) {
+                    launch_game = true;
+                    finished_interaction = true;
+                } else {
+                    finished_interaction = true;
+                }
+            } else if (event.type == SDL_QUIT ||
+                       (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE)) {
+                finished_interaction = true;
+                launch_game = false;
             }
-            // Ignore window-close events during extraction/error display. The launcher
-            // owns this window and must regain control before it can be safely closed.
         }
-        if (!acknowledged) {
+        if (!finished_interaction) {
             render_disc_progress(view);
-            SDL_Delay(80);
+            SDL_Delay(16);
         }
     }
 
     SDL_SetWindowTitle(window, "Cruise Navigator - Mario Party 7");
-    if (error_out && error_out_size > 0) {
+    if (!succeeded && error_out && error_out_size > 0) {
         std::snprintf(error_out, static_cast<size_t>(error_out_size), "%s",
-                      extraction_error.c_str());
+                      preparation_error.c_str());
     }
-    return false;
+    (void)last_close_request;
+    return succeeded && launch_game;
 }
 
 // ── Windows entry / diagnostic redirect ──────────────────────────────────────
