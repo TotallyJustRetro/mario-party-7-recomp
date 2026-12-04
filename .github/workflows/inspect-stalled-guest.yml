@@ -100,7 +100,7 @@ jobs:
           $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
           $result = Join-Path $env:GITHUB_WORKSPACE "black-screen-guest-loop.txt"
           "Runtime targets: 0x800ACB9C, 0x370002CC, 0x3700019C" | Set-Content -LiteralPath $result -Encoding utf8
-          foreach ($target in @("0x800ACB9C", "0x370002CC", "0x3700019C")) {
+          foreach ($target in @("0x800ACB9C", "0x800ABB08", "0x800ABD68", "0x800ABDF8", "0x370002CC", "0x3700019C")) {
             "" | Add-Content -LiteralPath $result
             "===== $target =====" | Add-Content -LiteralPath $result
             $hits = @($files | Select-String -SimpleMatch -Pattern $target)
