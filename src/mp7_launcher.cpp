@@ -613,12 +613,19 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
                           "Press OK to begin. The launcher will stay open and show the current file, "
                           "progress bar, and live log.",
                           game_root);
-            const int answer = MessageBoxA(nullptr, message, "Cruise Navigator - Prepare Game",
+            HWND dialog_owner = GetActiveWindow();
+            if (!dialog_owner) dialog_owner = GetForegroundWindow();
+            cn_log(0, "Waiting for confirmation to prepare game data.");
+            const int answer = MessageBoxA(dialog_owner, message, "Cruise Navigator - Prepare Game",
                                            MB_OKCANCEL | MB_ICONINFORMATION);
+            SDL_RestoreWindow(win);
+            SDL_ShowWindow(win);
+            SDL_RaiseWindow(win);
             if (answer != IDOK) {
                 cn_log(0, "Game-data preparation cancelled by user.");
                 return false;
             }
+            cn_log(0, "Preparation confirmed; keeping launcher window active.");
 #endif
         }
 
