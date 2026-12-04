@@ -624,8 +624,11 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
 
         char error[4096] = {};
         if (!prepare_disc_in_launcher(iso, game_root, win, rend, error, static_cast<int>(sizeof(error)))) {
-            cn_log(2, "Game-data preparation failed: %s",
-                   error[0] ? error : "Unknown preparation error.");
+            if (error[0]) {
+                cn_log(2, "Game-data preparation failed: %s", error);
+            } else {
+                cn_log(0, "Returned to launcher without starting the game.");
+            }
             return false;
         }
 
@@ -1132,7 +1135,12 @@ static bool prepare_disc_in_launcher(const char* disc_image,
         succeeded = shared.succeeded;
         extracted_now = shared.extracted_now;
         preparation_error = shared.error;
-        copy_progress_state(view, shared);
+        view.stage = shared.stage;
+        view.bytes_completed = shared.bytes_completed;
+        view.bytes_total = shared.bytes_total;
+        view.files_completed = shared.files_completed;
+        view.files_total = shared.files_total;
+        view.current_file = shared.current_file;
     }
 
     view.finished = true;
