@@ -1,0 +1,74 @@
+name: Locate Stalled Guest Function
+
+on:
+  pull_request:
+    branches: [test-parallel-cmake-source-groups]
+    paths:
+      - ".github/workflows/locate-stalled-guest.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  locate:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out build project
+        uses: actions/checkout@v4
+
+      - name: Check out private generated MP7 source bundle
+        uses: actions/checkout@v4
+        with:
+          repository: TotallyJustRetro/mp7-recomp-private-sources
+          ref: main
+          token: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+          path: private-mp7-sources
+          persist-credentials: false
+
+      - name: Extract generated source files
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE "private-mp7-sources\\mp7-gcrecomp-output.zip"
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:GITHUB_WORKSPACE -Force
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          if (-not (Test-Path -LiteralPath $generated)) { throw "Generated source directory is missing." }
+
+      - name: Find guest function and caller
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -Path $generated -Recurse -File -Include "*.cpp", "*.h"
+          $result = Join-Path $env:GITHUB_WORKSPACE "stalled-guest-function.txt"
+          "Cruise Navigator guest startup address lookup" | Set-Content -LiteralPath $result -Encoding utf8
+          foreach ($needle in @("800B4FD8", "800BA65C")) {
+            "" | Add-Content -LiteralPath $result
+            "===== $needle =====" | Tee-Object -FilePath $result -Append
+            $hits = @($files | Select-String -Pattern $needle -SimpleMatch)
+            if ($hits.Count -eq 0) {
+              "No literal hex match." | Tee-Object -FilePath $result -Append
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 30) {
+              ("{0}:{1}: {2}" -f $hit.Path, $hit.LineNumber, $hit.Line.Trim()) | Tee-Object -FilePath $result -Append
+              if ($hit.Line -match '(?<symbol>(?:func|sub|fn|recomp)[_A-Za-z0-9]+)') {
+                $symbol = $Matches.symbol
+                ("  Candidate symbol: " + $symbol) | Tee-Object -FilePath $result -Append
+                $definitions = @($files | Select-String -Pattern $symbol -SimpleMatch | Select-Object -First 10)
+                foreach ($definition in $definitions) {
+                  ("  REF {0}:{1}: {2}" -f $definition.Path, $definition.LineNumber, $definition.Line.Trim()) | Tee-Object -FilePath $result -Append
+                }
+              }
+            }
+          }
+          Get-Content -LiteralPath $result | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          Get-Content -LiteralPath $result
+
+      - name: Upload address lookup
+        uses: actions/upload-artifact@v4
+        with:
+          name: stalled-guest-function-lookup
+          path: stalled-guest-function.txt
+          if-no-files-found: error
+          retention-days: 7
