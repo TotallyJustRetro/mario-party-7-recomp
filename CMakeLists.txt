@@ -52,6 +52,23 @@ if(NOT MP7_BUILD_GROUP)
             "and pass -DSDL2_DIR=<SDL2-2.32.10>/cmake.")
     endif()
     find_package(SDL2 REQUIRED CONFIG COMPONENTS SDL2 SDL2main)
+
+    # SDL2 and SDL3 set conflicting INTERFACE_SDL_VERSION values when both
+    # imported targets are attached to CruiseNavigator. The launcher needs
+    # SDL2 only for headers and its import library, so isolate those usage
+    # requirements and link the VC package files directly.
+    get_filename_component(MP7_SDL2_PACKAGE_ROOT "${SDL2_DIR}" DIRECTORY)
+    set(MP7_SDL2_INCLUDE_DIR "${MP7_SDL2_PACKAGE_ROOT}/include")
+    set(MP7_SDL2_IMPORT_LIBRARY "${MP7_SDL2_PACKAGE_ROOT}/lib/x64/SDL2.lib")
+    set(MP7_SDL2_RUNTIME_DLL "${MP7_SDL2_PACKAGE_ROOT}/lib/x64/SDL2.dll")
+    foreach(required_sdl2_file IN ITEMS
+        "${MP7_SDL2_INCLUDE_DIR}/SDL.h"
+        "${MP7_SDL2_IMPORT_LIBRARY}"
+        "${MP7_SDL2_RUNTIME_DLL}")
+        if(NOT EXISTS "${required_sdl2_file}")
+            message(FATAL_ERROR "The SDL2 package is missing: ${required_sdl2_file}")
+        endif()
+    endforeach()
 endif()
 
 # The generated game source is deliberately not stored in this public repo.
@@ -163,7 +180,8 @@ if(NOT MP7_BUILD_GROUP)
 
     target_include_directories(CruiseNavigator PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${MP7_RECOMP_DIR}")
+        "${MP7_RECOMP_DIR}"
+        "${MP7_SDL2_INCLUDE_DIR}")
 
     target_link_libraries(CruiseNavigator PRIVATE
         gcrecomp_runtime
@@ -171,7 +189,7 @@ if(NOT MP7_BUILD_GROUP)
         gcrecomp_gp
         gcrecomp_audio
         gcrecomp_input
-        SDL2::SDL2
+        "${MP7_SDL2_IMPORT_LIBRARY}"
         comdlg32
         shell32
         ole32)
@@ -182,7 +200,7 @@ if(NOT MP7_BUILD_GROUP)
 
     add_custom_command(TARGET CruiseNavigator POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "$<TARGET_FILE:SDL2::SDL2>"
+            "${MP7_SDL2_RUNTIME_DLL}"
             "$<TARGET_FILE_DIR:CruiseNavigator>"
         COMMENT "Copying SDL2 runtime DLL beside CruiseNavigator"
         VERBATIM)
