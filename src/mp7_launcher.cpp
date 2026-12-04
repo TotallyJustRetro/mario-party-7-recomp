@@ -252,6 +252,30 @@ bool launcher_get_game_data_root(char* out, int out_len) {
     return true;
 }
 
+
+bool launcher_get_diagnostic_log_path(char* out, int out_len) {
+    if (!out || out_len < 2) return false;
+    out[0] = 0;
+#ifdef _WIN32
+    if (s_active_log_dir[0]) {
+        const int written = std::snprintf(out, static_cast<size_t>(out_len),
+                                          "%s\\runtime.log", s_active_log_dir);
+        return written >= 0 && written < out_len;
+    }
+    char exe[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameA(NULL, exe, static_cast<DWORD>(sizeof(exe)));
+    if (length == 0 || length >= sizeof(exe)) return false;
+    char* slash = std::strrchr(exe, '\\');
+    if (slash) *slash = 0;
+    const int written = std::snprintf(out, static_cast<size_t>(out_len),
+                                      "%s\\crash\\runtime.log", exe);
+    return written >= 0 && written < out_len;
+#else
+    const int written = std::snprintf(out, static_cast<size_t>(out_len), "runtime.log");
+    return written >= 0 && written < out_len;
+#endif
+}
+
 static bool apply_runtime_log_folder(const char* folder, char* error, size_t error_size) {
 #ifdef _WIN32
     if (!folder || !folder[0]) {
