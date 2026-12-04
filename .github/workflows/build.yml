@@ -121,9 +121,54 @@ jobs:
           $extractRoot = Join-Path $env:RUNNER_TEMP "sdl2-devel"
           New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
 
-          Invoke-WebRequest `
-            -Uri "https://www.libsdl.org/release/SDL2-devel-2.32.10-VC.zip" `
-            -OutFile $archive
+          # Prefer the official GitHub release asset. Retry transient network
+          # failures, then fall back to the official libsdl.org download host.
+          $downloadUrls = @(
+            "https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-VC.zip",
+            "https://www.libsdl.org/release/SDL2-devel-2.32.10-VC.zip"
+          )
+          $expectedBytes = 7172966
+          $downloaded = $false
+
+          foreach ($downloadUrl in $downloadUrls) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              try {
+                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+                Write-Host "Downloading SDL2 from $downloadUrl (attempt $attempt/3)"
+                & curl.exe --fail --location --silent --show-error `
+                  --retry 2 --retry-all-errors --retry-delay 2 `
+                  --connect-timeout 20 --max-time 180 `
+                  --output $archive $downloadUrl
+                if ($LASTEXITCODE -ne 0) {
+                  throw "curl.exe exited with code $LASTEXITCODE."
+                }
+
+                $downloadInfo = Get-Item -LiteralPath $archive
+                if ($downloadInfo.Length -ne $expectedBytes) {
+                  throw "Unexpected SDL2 archive size: $($downloadInfo.Length) bytes; expected $expectedBytes."
+                }
+
+                Write-Host "Downloaded and size-verified SDL2 archive ($($downloadInfo.Length) bytes)."
+                $downloaded = $true
+                break
+              } catch {
+                Write-Warning "SDL2 download failed: $($_.Exception.Message)"
+                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+                if ($attempt -lt 3) {
+                  Start-Sleep -Seconds (2 * $attempt)
+                }
+              }
+            }
+
+            if ($downloaded) {
+              break
+            }
+          }
+
+          if (-not $downloaded) {
+            throw "Unable to download the official SDL2 Visual C package from either official host after retries."
+          }
+
           Expand-Archive -LiteralPath $archive -DestinationPath $extractRoot -Force
 
           $packageRoot = Join-Path $extractRoot "SDL2-2.32.10"
