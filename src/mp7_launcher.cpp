@@ -14,6 +14,7 @@
 #endif
 
 #include "mp7_launcher.h"
+#include "mp7_disc.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,6 +23,8 @@
 #include <stdarg.h>
 #include <math.h>
 #include <errno.h>
+#include <filesystem>
+#include <string>
 
 // ── config ───────────────────────────────────────────────────────────────────
 
@@ -804,6 +807,279 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         cn_log(0, "Launching: %s", out);
     }
     return result;
+}
+
+
+// ── First-run disc preparation progress window ────────────────────────────────
+
+struct DiscProgressView {
+    SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
+    bool closed = false;
+    bool finished = false;
+    bool failed = false;
+    Uint32 last_tick = 0;
+    float animation = 0.0f;
+    uint64_t bytes_completed = 0;
+    uint64_t bytes_total = 0;
+    size_t files_completed = 0;
+    size_t files_total = 0;
+    std::string stage = "Starting";
+    std::string current_file;
+    std::string last_logged_stage;
+    std::string last_logged_file;
+    std::string error;
+};
+
+static void render_disc_progress(DiscProgressView& view) {
+    if (view.closed || !view.renderer) return;
+
+    const int W = 820, H = 560;
+    const Uint32 now = SDL_GetTicks();
+    if (view.last_tick) view.animation += (now - view.last_tick) * 0.001f;
+    view.last_tick = now;
+
+    SDL_Renderer* rend = view.renderer;
+    draw_bg(rend, W, H, view.animation);
+    fill_rect(rend, 0, 0, W, 5, C_GOLD);
+
+    SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(rend, C_PANEL.r, C_PANEL.g, C_PANEL.b, 225);
+    SDL_Rect header = {0, 5, W, 76};
+    SDL_RenderFillRect(rend, &header);
+    SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
+
+    draw_str(rend, 24, 18, "CRUISE NAVIGATOR", C_GOLD, 2);
+    draw_str(rend, 24, 48, "PREPARING MARIO PARTY 7", C_WHITE, 1);
+    draw_str(rend, W - 130, 28, view.failed ? "FAILED" : (view.finished ? "READY" : "WORKING"),
+             view.failed ? C_RED : C_GREEN, 1);
+
+    fill_rounded(rend, 18, 96, W - 36, 154, 10, C_PANEL);
+    draw_rect(rend, 18, 96, W - 36, 154, C_BORDER);
+    draw_str(rend, 34, 112, "CURRENT OPERATION", C_TEAL, 1);
+
+    char stage_text[160] = {};
+    std::snprintf(stage_text, sizeof(stage_text), "%s", view.stage.c_str());
+    draw_str(rend, 34, 132, stage_text, view.failed ? C_RED : C_WHITE, 2);
+
+    draw_str(rend, 34, 169, "CURRENT FILE", C_DIM, 1);
+    char file_text[116] = {};
+    if (view.current_file.size() > 108) {
+        std::snprintf(file_text, sizeof(file_text), "...%s",
+                      view.current_file.c_str() + view.current_file.size() - 105);
+    } else {
+        std::snprintf(file_text, sizeof(file_text), "%s",
+                      view.current_file.empty() ? "Preparing disc file table..." : view.current_file.c_str());
+    }
+    draw_str(rend, 34, 185, file_text, C_WHITE, 1);
+
+    double ratio = 0.0;
+    if (view.bytes_total > 0) {
+        ratio = static_cast<double>(view.bytes_completed) / static_cast<double>(view.bytes_total);
+    } else if (view.files_total > 0) {
+        ratio = static_cast<double>(view.files_completed) / static_cast<double>(view.files_total);
+    } else if (view.finished && !view.failed) {
+        ratio = 1.0;
+    }
+    if (ratio < 0.0) ratio = 0.0;
+    if (ratio > 1.0) ratio = 1.0;
+    const unsigned percent = static_cast<unsigned>(ratio * 100.0);
+
+    fill_rounded(rend, 24, 270, W - 48, 30, 8, C_DARK);
+    draw_rect(rend, 24, 270, W - 48, 30, C_BORDER);
+    const int bar_width = static_cast<int>((W - 52) * ratio);
+    if (bar_width > 0) fill_rounded(rend, 26, 272, bar_width, 26, 6, C_TEAL);
+
+    char progress_text[256] = {};
+    const double copied_mb = static_cast<double>(view.bytes_completed) / (1024.0 * 1024.0);
+    const double total_mb = static_cast<double>(view.bytes_total) / (1024.0 * 1024.0);
+    std::snprintf(progress_text, sizeof(progress_text),
+                  "%u%%   |   %.1f / %.1f MB   |   %zu / %zu files",
+                  percent, copied_mb, total_mb, view.files_completed, view.files_total);
+    draw_str(rend, 28, 310, progress_text, C_GOLD, 1);
+
+    fill_rounded(rend, 18, 344, W - 36, 166, 10, C_DARK);
+    draw_rect(rend, 18, 344, W - 36, 166, C_BORDER);
+    draw_str(rend, 32, 356, "LIVE LOG", C_TEAL, 1);
+
+    const int visible = 10;
+    const int total = s_log_n;
+    const int start = s_log_head >= visible ? s_log_head - visible : 0;
+    int drawn = 0;
+    for (int index = start; index < s_log_head && drawn < visible; ++index) {
+        const CnLine* line = &s_log[index % CN_LOG_MAX];
+        Col color = C_DIM;
+        if (line->level == 2) color = C_RED;
+        else if (line->level == 1) color = C_WARN;
+        draw_str(rend, 32, 376 + drawn * 12, line->text, color, 1);
+        ++drawn;
+    }
+    if (drawn == 0) draw_str(rend, 32, 376, "Waiting for disc preparation...", C_DIM, 1);
+
+    draw_str(rend, 22, H - 26,
+             view.failed ? "Preparation failed - review the log, then close this window."
+                         : "Keep Cruise Navigator open while the game data is prepared.",
+             view.failed ? C_RED : C_DIM, 1);
+    SDL_RenderPresent(rend);
+}
+
+static void update_disc_progress(void* user_data,
+                                 const char* stage,
+                                 uint64_t completed_bytes,
+                                 uint64_t total_bytes,
+                                 size_t completed_files,
+                                 size_t total_files,
+                                 const char* current_file) {
+    DiscProgressView* view = static_cast<DiscProgressView*>(user_data);
+    if (!view) return;
+
+    view->stage = stage ? stage : "Preparing game data";
+    view->bytes_completed = completed_bytes;
+    view->bytes_total = total_bytes;
+    view->files_completed = completed_files;
+    view->files_total = total_files;
+    view->current_file = current_file ? current_file : "";
+
+    if (view->stage != view->last_logged_stage) {
+        cn_log(0, "[prepare] %s", view->stage.c_str());
+        view->last_logged_stage = view->stage;
+    }
+    if (!view->current_file.empty() && view->current_file != view->last_logged_file &&
+        (completed_files == 0 || completed_files % 25 == 0 || completed_files == total_files)) {
+        cn_log(0, "[disc] %s (%zu/%zu)", view->current_file.c_str(),
+               completed_files, total_files);
+        view->last_logged_file = view->current_file;
+    }
+
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_QUIT ||
+            (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE)) {
+            view->closed = true;
+        } else if (event.type == SDL_KEYDOWN && view->finished &&
+                   (event.key.keysym.sym == SDLK_RETURN || event.key.keysym.sym == SDLK_ESCAPE)) {
+            view->closed = true;
+        }
+    }
+    render_disc_progress(*view);
+}
+
+bool launcher_prepare_disc_with_progress(const char* disc_image,
+                                         const char* game_root,
+                                         char* error_out,
+                                         int error_out_size) {
+    if (error_out && error_out_size > 0) error_out[0] = 0;
+    if (!disc_image || !disc_image[0] || !game_root || !game_root[0]) {
+        if (error_out && error_out_size > 0) {
+            std::snprintf(error_out, static_cast<size_t>(error_out_size),
+                          "The disc image or game-data destination is missing.");
+        }
+        return false;
+    }
+
+    const std::filesystem::path image_path(disc_image);
+    const std::filesystem::path data_root(game_root);
+    if (mp7_disc_cache_is_current(image_path, data_root)) {
+        cn_log(0, "Game data is already prepared; skipping extraction.");
+        return true;
+    }
+
+#ifdef _WIN32
+    SDL_SetMainReady();
+#endif
+    if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+        if (error_out && error_out_size > 0) {
+            std::snprintf(error_out, static_cast<size_t>(error_out_size),
+                          "Could not create the preparation progress window: %s", SDL_GetError());
+        }
+        return false;
+    }
+
+    DiscProgressView view;
+    view.window = SDL_CreateWindow("Cruise Navigator - Preparing Mario Party 7",
+                                   SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                   820, 560, SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI);
+    if (!view.window) {
+        if (error_out && error_out_size > 0) {
+            std::snprintf(error_out, static_cast<size_t>(error_out_size),
+                          "Could not create the preparation window: %s", SDL_GetError());
+        }
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        return false;
+    }
+
+    view.renderer = SDL_CreateRenderer(view.window, -1,
+                                       SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!view.renderer) view.renderer = SDL_CreateRenderer(view.window, -1, SDL_RENDERER_SOFTWARE);
+    if (!view.renderer) {
+        if (error_out && error_out_size > 0) {
+            std::snprintf(error_out, static_cast<size_t>(error_out_size),
+                          "Could not create the preparation renderer: %s", SDL_GetError());
+        }
+        SDL_DestroyWindow(view.window);
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        return false;
+    }
+
+    SDL_SetRenderDrawBlendMode(view.renderer, SDL_BLENDMODE_NONE);
+    font_init(view.renderer);
+    view.last_tick = SDL_GetTicks();
+    cn_log(0, "Preparing Mario Party 7 game files from: %s", disc_image);
+    cn_log(0, "Destination: %s", game_root);
+    render_disc_progress(view);
+
+    bool extracted_now = false;
+    std::string extraction_error;
+    const bool ok = mp7_prepare_disc_files(image_path, data_root, &extracted_now,
+                                           &extraction_error, update_disc_progress, &view);
+    view.finished = true;
+    view.failed = !ok;
+    if (ok) {
+        view.stage = "Preparation complete";
+        view.bytes_completed = view.bytes_total;
+        view.files_completed = view.files_total;
+        view.current_file = extracted_now ? "Game files are ready. Starting Mario Party 7..." :
+                                            "Existing game-data cache is ready.";
+        cn_log(0, "Game data preparation completed successfully.");
+        render_disc_progress(view);
+        SDL_Delay(550);
+    } else {
+        view.stage = "Preparation failed";
+        view.error = extraction_error;
+        view.current_file = extraction_error;
+        cn_log(2, "Disc preparation failed: %s", extraction_error.c_str());
+        render_disc_progress(view);
+
+        // Keep the failure log on screen until the user acknowledges it.
+        while (!view.closed) {
+            SDL_Event event;
+            while (SDL_PollEvent(&event)) {
+                if (event.type == SDL_QUIT ||
+                    (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE) ||
+                    (event.type == SDL_KEYDOWN &&
+                     (event.key.keysym.sym == SDLK_RETURN || event.key.keysym.sym == SDLK_ESCAPE))) {
+                    view.closed = true;
+                }
+            }
+            if (!view.closed) {
+                render_disc_progress(view);
+                SDL_Delay(16);
+            }
+        }
+        if (error_out && error_out_size > 0) {
+            std::snprintf(error_out, static_cast<size_t>(error_out_size), "%s",
+                          extraction_error.c_str());
+        }
+    }
+
+    if (g_font_tex) {
+        SDL_DestroyTexture(g_font_tex);
+        g_font_tex = NULL;
+    }
+    SDL_DestroyRenderer(view.renderer);
+    SDL_DestroyWindow(view.window);
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    return ok;
 }
 
 // ── Windows entry / diagnostic redirect ──────────────────────────────────────
