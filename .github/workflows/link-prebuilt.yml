@@ -32,7 +32,7 @@ jobs:
       - name: Extract generated source files
         shell: powershell
         run: |
-          $archive = Join-Path $env:GITHUB_WORKSPACE "private-mp7-sources\\mp7-gcrecomp-output.zip"
+          $archive = Join-Path $env:GITHUB_WORKSPACE "private-mp7-sources\mp7-gcrecomp-output.zip"
           if (-not (Test-Path -LiteralPath $archive)) { throw "Missing private generated source archive." }
           Expand-Archive -LiteralPath $archive -DestinationPath $env:GITHUB_WORKSPACE -Force
           $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
@@ -114,7 +114,7 @@ jobs:
           run-id: 47362380906
 
       # REL-5 is supplied by Run #64, compiled with /Od /Ob0.
-      - name: Download optimized-away REL-5 replacement objects from Run 64
+      - name: Download unoptimized REL-5 objects from Run 64
         uses: actions/download-artifact@v4
         with:
           name: game-objects-rel-5
@@ -149,7 +149,7 @@ jobs:
         shell: powershell
         run: |
           choco install llvm --yes --no-progress
-          $lld = Join-Path $env:ProgramFiles "LLVM\\bin\\lld-link.exe"
+          $lld = Join-Path $env:ProgramFiles "LLVM\bin\lld-link.exe"
           if (-not (Test-Path -LiteralPath $lld)) { throw "lld-link.exe was not installed." }
           & $lld --version
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("LLVM_LINKER=$lld" + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
@@ -186,7 +186,7 @@ jobs:
           if (-not $downloaded) { throw "Could not download official SDL2 package." }
           Expand-Archive -LiteralPath $archive -DestinationPath $extractRoot -Force
           $packageRoot = Join-Path $extractRoot "SDL2-2.32.10"
-          foreach ($item in @("cmake\\sdl2-config.cmake", "include\\SDL.h", "lib\\x64\\SDL2.lib", "lib\\x64\\SDL2main.lib", "lib\\x64\\SDL2.dll")) {
+          foreach ($item in @("cmake\sdl2-config.cmake", "include\SDL.h", "lib\x64\SDL2.lib", "lib\x64\SDL2main.lib", "lib\x64\SDL2.dll")) {
             if (-not (Test-Path -LiteralPath (Join-Path $packageRoot $item))) { throw "SDL2 package missing $item" }
           }
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("SDL2_DIR=" + (Join-Path $packageRoot "cmake") + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
@@ -194,7 +194,7 @@ jobs:
       - name: Configure final executable link
         shell: powershell
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\\mp7-gcrecomp-out" "-DMP7_EXTERNAL_GAME_OBJECTS_DIR=$env:GITHUB_WORKSPACE\\prebuilt-game-objects" "-DSDL2_DIR=$env:SDL2_DIR" -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_C_USING_LINKER_LLD=$env:LLVM_LINKER" "-DCMAKE_CXX_USING_LINKER_LLD=$env:LLVM_LINKER" -DCMAKE_C_USING_LINKER_MODE=TOOL -DCMAKE_CXX_USING_LINKER_MODE=TOOL
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" "-DMP7_EXTERNAL_GAME_OBJECTS_DIR=$env:GITHUB_WORKSPACE\prebuilt-game-objects" "-DSDL2_DIR=$env:SDL2_DIR" -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_C_USING_LINKER_LLD=$env:LLVM_LINKER" "-DCMAKE_CXX_USING_LINKER_LLD=$env:LLVM_LINKER" -DCMAKE_C_USING_LINKER_MODE=TOOL -DCMAKE_CXX_USING_LINKER_MODE=TOOL
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build gcrecomp runtime libraries
@@ -212,11 +212,11 @@ jobs:
       - name: Collect release files
         shell: powershell
         run: |
-          $exe = Join-Path $env:GITHUB_WORKSPACE "build\\CruiseNavigator.exe"
+          $exe = Join-Path $env:GITHUB_WORKSPACE "build\CruiseNavigator.exe"
           if (-not (Test-Path -LiteralPath $exe)) { throw "CruiseNavigator.exe was not produced." }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item -LiteralPath $exe -Destination dist
-          $sdl = Join-Path $env:GITHUB_WORKSPACE "build\\SDL2.dll"
+          $sdl = Join-Path $env:GITHUB_WORKSPACE "build\SDL2.dll"
           if (-not (Test-Path -LiteralPath $sdl)) { throw "SDL2.dll was not produced." }
           Copy-Item -LiteralPath $sdl -Destination dist
           Get-ChildItem dist | Format-Table Name, Length
