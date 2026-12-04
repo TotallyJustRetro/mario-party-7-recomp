@@ -1049,17 +1049,27 @@ static bool prepare_disc_in_launcher(const char* disc_image,
 
     const std::filesystem::path image_path(disc_image);
     const std::filesystem::path data_root(game_root);
-    if (mp7_disc_cache_is_current(image_path, data_root)) {
-        cn_log(0, "Game data is already prepared; skipping extraction.");
-        return true;
-    }
+    const bool already_prepared = mp7_disc_cache_is_current(image_path, data_root);
 
     DiscProgressView view;
     view.window = window;
     view.renderer = renderer;
     view.last_tick = SDL_GetTicks();
 
-    DiscPreparationShared shared;
+    bool succeeded = already_prepared;
+    bool extracted_now = false;
+    std::string preparation_error;
+
+    if (already_prepared) {
+        cn_log(0, "Game-data cache is already prepared: %s", game_root);
+        view.stage = "Game data already prepared";
+        view.bytes_completed = 1;
+        view.bytes_total = 1;
+        view.files_completed = 1;
+        view.files_total = 1;
+        view.current_file = "Cached game files are ready.";
+    } else {
+        DiscPreparationShared shared;
     SDL_SetWindowTitle(window, "Cruise Navigator - Preparing Mario Party 7");
     cn_log(0, "Preparing Mario Party 7 game files from: %s", disc_image);
     cn_log(0, "Destination: %s", game_root);
@@ -1134,9 +1144,6 @@ static bool prepare_disc_in_launcher(const char* disc_image,
     }
 
     worker.join();
-    bool succeeded = false;
-    bool extracted_now = false;
-    std::string preparation_error;
     {
         std::lock_guard<std::mutex> lock(shared.mutex);
         succeeded = shared.succeeded;
@@ -1150,13 +1157,17 @@ static bool prepare_disc_in_launcher(const char* disc_image,
         view.current_file = shared.current_file;
     }
 
+    }
+
     view.finished = true;
     view.failed = !succeeded;
     if (succeeded) {
-        view.stage = "Preparation complete";
-        view.current_file = extracted_now
-            ? "Game files are prepared. You can now launch Mario Party 7."
-            : "Existing game-data cache is ready.";
+        view.stage = already_prepared ? "Game data already prepared" : "Preparation complete";
+        view.current_file = already_prepared
+            ? "Cached game files are ready."
+            : (extracted_now
+                ? "Game files are prepared. You can now launch Mario Party 7."
+                : "Existing game-data cache is ready.");
         cn_log(0, "Game data preparation completed successfully.");
     } else {
         view.stage = "Preparation failed";
