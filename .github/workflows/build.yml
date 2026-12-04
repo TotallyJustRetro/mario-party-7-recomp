@@ -47,8 +47,6 @@ jobs:
     if: needs.source-check.outputs.configured == 'true'
     runs-on: windows-latest
     timeout-minutes: 360
-    env:
-      SCCACHE_GHA_ENABLED: "true"
     steps:
       - name: Check out the public build project
         uses: actions/checkout@v4
@@ -98,18 +96,6 @@ jobs:
             "LLVM_LINKER=$lld`n",
             [System.Text.UTF8Encoding]::new($false)
           )
-
-      - name: Configure sccache for GitHub Actions
-        uses: actions/github-script@v7
-        with:
-          script: |
-            core.exportVariable('ACTIONS_RESULTS_URL', process.env.ACTIONS_RESULTS_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
-
-      - name: Start compiler cache
-        uses: mozilla-actions/sccache-action@v0.0.11
-        with:
-          version: v0.16.0
 
       - name: Install Ninja
         run: choco install ninja --yes
@@ -201,8 +187,6 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release `
             "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" `
             "-DSDL2_DIR=$env:SDL2_DIR" `
-            "-DCMAKE_C_COMPILER_LAUNCHER=sccache" `
-            "-DCMAKE_CXX_COMPILER_LAUNCHER=sccache" `
             "-DCMAKE_LINKER_TYPE=LLD" `
             "-DCMAKE_C_USING_LINKER_LLD=$env:LLVM_LINKER" `
             "-DCMAKE_CXX_USING_LINKER_LLD=$env:LLVM_LINKER" `

@@ -20,7 +20,7 @@ The token only allows Actions to read the private source repository. It is not a
 
 ## Local build (Windows)
 
-Requirements: Visual Studio 2022 with the Desktop development with C++ workload, CMake 3.29+, Ninja, LLVM's `lld-link`, `sccache`, and the [SDL2 2.32.10 Visual C development package](https://www.libsdl.org/release/SDL2-devel-2.32.10-VC.zip) (x64). Extract the SDL2 and LLVM packages somewhere local. Install sccache with `winget install Mozilla.sccache`.
+Requirements: Visual Studio 2022 with the Desktop development with C++ workload, CMake 3.29+, Ninja, LLVM's `lld-link`, and the [SDL2 2.32.10 Visual C development package](https://www.libsdl.org/release/SDL2-devel-2.32.10-VC.zip) (x64). Extract the SDL2 and LLVM packages somewhere local.
 
 ```powershell
 git clone https://github.com/TotallyJustRetro/mario-party-7-recomp.git
@@ -34,8 +34,6 @@ cmake -S . -B build -G Ninja `
   -DCMAKE_BUILD_TYPE=Release `
   -DMP7_RECOMP_DIR="$PWD\mp7-gcrecomp-out" `
   -DSDL2_DIR="C:\Libraries\SDL2-2.32.10\cmake" `
-  -DCMAKE_C_COMPILER_LAUNCHER=sccache `
-  -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
   -DCMAKE_LINKER_TYPE=LLD `
   -DCMAKE_C_USING_LINKER_LLD="C:\Program Files\LLVM\bin\lld-link.exe" `
   -DCMAKE_CXX_USING_LINKER_LLD="C:\Program Files\LLVM\bin\lld-link.exe" `
@@ -44,7 +42,7 @@ cmake -S . -B build -G Ninja `
 cmake --build build --target CruiseNavigator --parallel 4
 ```
 
-CMake fetches the pinned gcrecomp revision, uses the supplied prebuilt SDL2 package, selects LLVM's `lld-link` for the final Windows link, and uses sccache to reuse C/C++ compilation results. The GitHub Actions workflow downloads the official SDL2 Visual C asset from the SDL project's GitHub release first, verifies its published byte size, retries transient network failures, and falls back to the official libsdl.org host. The build copies `SDL2.dll` beside `CruiseNavigator.exe`. The generated MP7 source is consumed from `mp7-gcrecomp-out`; it is not copied into the public repository.
+CMake fetches the pinned gcrecomp revision, uses the supplied prebuilt SDL2 package, selects LLVM's `lld-link` for the final Windows link, and invokes MSVC directly for C/C++ compilation while the sccache wrapper is temporarily disabled during CI isolation testing. The GitHub Actions workflow downloads the official SDL2 Visual C asset from the SDL project's GitHub release first, verifies its published byte size, retries transient network failures, and falls back to the official libsdl.org host. The build copies `SDL2.dll` beside `CruiseNavigator.exe`. The generated MP7 source is consumed from `mp7-gcrecomp-out`; it is not copied into the public repository.
 
 The generated MP7 sources and launcher are standard C++20 translation units, not C++20 modules. CMake's module dependency scanning is disabled on those targets to avoid an unnecessary scan action for every source file.
 
