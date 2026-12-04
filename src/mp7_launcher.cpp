@@ -23,6 +23,7 @@
 #include <stdarg.h>
 #include <math.h>
 #include <errno.h>
+#include <cstdio>
 #include <filesystem>
 #include <string>
 
@@ -903,7 +904,6 @@ static void render_disc_progress(DiscProgressView& view) {
     draw_str(rend, 32, 356, "LIVE LOG", C_TEAL, 1);
 
     const int visible = 10;
-    const int total = s_log_n;
     const int start = s_log_head >= visible ? s_log_head - visible : 0;
     int drawn = 0;
     for (int index = start; index < s_log_head && drawn < visible; ++index) {
