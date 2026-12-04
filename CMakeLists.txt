@@ -68,6 +68,23 @@ endif()
 if(NOT MP7_REL_SOURCES)
     message(FATAL_ERROR "No rel_*.cpp files were found in '${MP7_RECOMP_DIR}'.")
 endif()
+# Diagnostic build variant: disable optimization only for generated translation
+# units larger than 8 MiB. This tests whether MSVC's /O2 optimizer is the
+# bottleneck on exceptionally large DOL/REL sources. Benchmark runtime before
+# considering this as the final performance configuration.
+foreach(generated_source IN LISTS MP7_DOL_SOURCES MP7_REL_SOURCES)
+    file(SIZE "${generated_source}" generated_source_bytes)
+    if(generated_source_bytes GREATER 8000000)
+        if(MSVC)
+            set_property(SOURCE "${generated_source}" APPEND PROPERTY COMPILE_OPTIONS "/Od")
+        else()
+            set_property(SOURCE "${generated_source}" APPEND PROPERTY COMPILE_OPTIONS "-O0")
+        endif()
+        message(STATUS
+            "Diagnostic compile mode: optimizations disabled for ${generated_source} "
+            "(${generated_source_bytes} bytes)")
+    endif()
+endforeach()
 
 # Use an OBJECT library rather than a static archive. Each rel_*_register.cpp
 # contains a static registration initializer; putting all object files directly
