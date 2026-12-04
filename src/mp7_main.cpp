@@ -76,6 +76,7 @@ void shutdown_runtime(bool graphics_ready, bool audio_ready, bool input_ready) {
 
 int main(int argc, char** argv) {
     std::printf("\n  Cruise Navigator - Mario Party 7 Recompiled\n\n");
+    cn_log(0, "Host entry point started (argc=%d).", argc);
 
     char disc_image[4096] = {};
     if (argc > 1 && argv[1] && argv[1][0]) {
@@ -104,6 +105,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    cn_log(0, "Initializing gcrecomp runtime.");
     if (!runtime_init()) {
         show_error("Cruise Navigator - Runtime Error", "The gcrecomp runtime could not initialize.");
         return 1;
@@ -114,6 +116,7 @@ int main(int argc, char** argv) {
     std::memcpy(config.company_code, "01", 2);
     init_low_memory(&g_mem, config);
 
+    cn_log(0, "Mounting selected GP7E01 disc image.");
     if (!mount_disc_image(disc_image, &g_mem)) {
         show_error("Cruise Navigator - Disc Error", "The selected GP7E01 disc image could not be mounted.");
         runtime_shutdown();
@@ -128,6 +131,7 @@ int main(int argc, char** argv) {
     g_ctx.r[2] = 0x802F21E0u;   // SDA2
     g_ctx.r[13] = 0x802FA1E0u;  // SDA
 
+    cn_log(0, "Initializing graphics backend (%ux%u).", kWindowWidth, kWindowHeight);
     gx::GXInit();
     if (!gx::GXInitBackend(nullptr, kWindowWidth, kWindowHeight)) {
         show_error("Cruise Navigator - Graphics Error", "The Direct3D 11 graphics backend could not initialize.");
@@ -150,6 +154,7 @@ int main(int argc, char** argv) {
     g_retrace_hook = &host_retrace_hook;
 #endif
 
+    cn_log(0, "Graphics, audio, and input initialization complete.");
     cn_log(0, "Disc and game data ready. Starting Mario Party 7 at 0x80003154.");
     std::printf("[*] Starting Mario Party 7 (GP7E01)...\n");
 
