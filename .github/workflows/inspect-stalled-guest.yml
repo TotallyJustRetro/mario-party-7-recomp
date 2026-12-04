@@ -100,7 +100,7 @@ jobs:
           $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
           $result = Join-Path $env:GITHUB_WORKSPACE "black-screen-guest-loop.txt"
           "Runtime targets: 0x800ACB9C, 0x370002CC, 0x3700019C" | Set-Content -LiteralPath $result -Encoding utf8
-          foreach ($target in @("0x800ACB9C", "0x800ABB08", "0x800ABD68", "0x800ABDF8", "0x370002CC", "0x3700019C")) {
+          foreach ($target in @("0x800ACB9C", "0x800ABB08", "0x800ABD68", "0x800ABDF8", "0x800AC4DC", "0x800ACA40", "0x370002CC", "0x3700019C")) {
             "" | Add-Content -LiteralPath $result
             "===== $target =====" | Add-Content -LiteralPath $result
             $hits = @($files | Select-String -SimpleMatch -Pattern $target)
@@ -161,6 +161,23 @@ jobs:
               "---" | Add-Content -LiteralPath $result
             }
             if ($hits.Count -eq 0) { "No stores found." | Add-Content -LiteralPath $result }
+          }
+          "" | Add-Content -LiteralPath $result
+          "===== DVD low-level helper symbol references =====" | Add-Content -LiteralPath $result
+          foreach ($name in @("DVDLowReset", "DVDLowReadDiskID", "DVDLowRead")) {
+            "----- $name -----" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $name -Context 20,40)
+            foreach ($hit in $hits | Select-Object -First 30) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 2500; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)|^void DVD[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                  break
+                }
+              }
+            }
+            if ($hits.Count -eq 0) { "No generated-source match." | Add-Content -LiteralPath $result }
           }
           $register = Join-Path $generated "recomp_register.cpp"
           "===== Function registration near target =====" | Add-Content -LiteralPath $result
