@@ -1465,11 +1465,43 @@ static bool redirect_runtime_log() {
     return true;
 }
 
+static LONG WINAPI cruise_unhandled_exception_filter(EXCEPTION_POINTERS* exception_info) {
+    const DWORD code = exception_info && exception_info->ExceptionRecord
+        ? exception_info->ExceptionRecord->ExceptionCode : 0;
+    void* address = exception_info && exception_info->ExceptionRecord
+        ? exception_info->ExceptionRecord->ExceptionAddress : nullptr;
+
+    char log_path[MAX_PATH * 2] = {};
+    if (s_active_log_dir[0]) {
+        std::snprintf(log_path, sizeof(log_path), "%s\\runtime.log", s_active_log_dir);
+    } else {
+        std::snprintf(log_path, sizeof(log_path), "runtime.log");
+    }
+
+    char message[2048] = {};
+    std::snprintf(message, sizeof(message),
+                  "Cruise Navigator encountered an unhandled Windows exception.\\n\\n"
+                  "Exception code: 0x%08lX\\n"
+                  "Instruction address: %p\\n\\n"
+                  "The launcher is stopping to prevent further damage.\\n"
+                  "Diagnostic log:\\n%s",
+                  static_cast<unsigned long>(code), address, log_path);
+
+    if (stderr) {
+        std::fprintf(stderr, "[fatal] %s\\n", message);
+        std::fflush(stderr);
+    }
+    MessageBoxA(nullptr, message, "Cruise Navigator - Fatal Error",
+                MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 extern int main(int argc, char** argv);
 extern int __argc; extern char** __argv;
 int WINAPI WinMain(HINSTANCE,HINSTANCE,LPSTR,int) {
     cfg_load();
     if (!redirect_runtime_log()) return 1;
+    SetUnhandledExceptionFilter(cruise_unhandled_exception_filter);
     return main(__argc, __argv);
 }
 #endif
