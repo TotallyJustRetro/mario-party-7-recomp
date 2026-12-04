@@ -62,6 +62,42 @@ jobs:
           }
           Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
+
+      - name: Inspect helper functions and indirect callback
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $result = Join-Path $env:GITHUB_WORKSPACE "stalled-guest-callchain.txt"
+          $patterns = @(
+            "void (fn|func)_800ba494\\(",
+            "void (fn|func)_800ba49c\\(",
+            "void (fn|func)_800ba4b4\\(",
+            "void fn_800ba638\\("
+          )
+          foreach ($pattern in $patterns) {
+            "===== Pattern: $pattern =====" | Add-Content -LiteralPath $result
+            $hits = @(Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp" |
+              Select-String -Pattern $pattern -Context 0,130)
+            if ($hits.Count -eq 0) {
+              "No match found." | Add-Content -LiteralPath $result
+            }
+            foreach ($hit in $hits) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload call-chain inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: stalled-guest-callchain
+          path: stalled-guest-callchain.txt
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload guest function inspection
         uses: actions/upload-artifact@v4
         with:
