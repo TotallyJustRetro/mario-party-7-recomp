@@ -440,7 +440,7 @@ static void font_init(SDL_Renderer* rend) {
     // 95 chars in a row: width=95*6, height=7
     const int AW = 95*6, AH = 7;
     SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, AW, AH, 32, SDL_PIXELFORMAT_RGBA32);
-    SDL_FillRect(s, NULL, 0x00000000);
+    SDL_FillRect(s, nullptr, 0x00000000);
     for (int ch = 0; ch < 95; ch++) {
         for (int row = 0; row < 7; row++) {
             uint8_t bits = kF[ch][row];
