@@ -11,6 +11,7 @@ on:
       - "src/mp7_launcher.h"
       - "src/mp7_disc.h"
       - "src/mp7_disc.cpp"
+      - "CMakeLists.txt"
   workflow_dispatch:
 
 permissions:
