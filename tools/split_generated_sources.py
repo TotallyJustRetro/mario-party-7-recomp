@@ -12,11 +12,11 @@ import sys
 from pathlib import Path
 
 FUNCTION_RE = re.compile(
-    r"^void\\s+[A-Za-z_][A-Za-z0-9_]*\\(PPCContext\\* ctx, Memory\\* mem\\) \\{$",
+    r"^void\s+[A-Za-z_][A-Za-z0-9_]*\(PPCContext\* ctx, Memory\* mem\) \{$",
     re.MULTILINE,
 )
 NAMESPACE_CLOSE_RE = re.compile(
-    r"^}\\s*//\\s*namespace\\s+[A-Za-z_][A-Za-z0-9_]*\\s*$", re.MULTILINE
+    r"^}\s*//\s*namespace\s+[A-Za-z_][A-Za-z0-9_]*\s*$", re.MULTILINE
 )
 
 
@@ -73,7 +73,7 @@ def split_file(path: Path, max_bytes: int) -> bool:
         if output.exists():
             raise RuntimeError(f"Refusing to overwrite existing generated source: {output}")
         content = prefix + "".join(chunk) + suffix
-        output.write_text(content, encoding="utf-8", newline="\\n")
+        output.write_text(content, encoding="utf-8", newline="\n")
         outputs.append((output, len(content.encode("utf-8"))))
 
     backup = path.with_name(path.name + ".split-original")
