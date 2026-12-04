@@ -96,21 +96,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     const std::filesystem::path game_root(game_root_buffer);
-#ifdef _WIN32
-    if (!mp7_disc_cache_is_current(disc_image, game_root)) {
-        const std::string message =
-            "Cruise Navigator needs to prepare the game files on this PC. On the first launch, "
-            "it will extract the disc contents to:\n\n" + game_root.string() +
-            "\n\nA progress window will show the current file, percentage, and live log. "
-            "The files stay on this PC and are not uploaded.";
-        MessageBoxA(nullptr, message.c_str(), "Cruise Navigator - Preparing Game", MB_OK | MB_ICONINFORMATION);
-    }
-#endif
-    char extraction_error[4096] = {};
-    if (!launcher_prepare_disc_with_progress(disc_image, game_root_buffer,
-                                             extraction_error, static_cast<int>(sizeof(extraction_error)))) {
-        show_error("Cruise Navigator - Disc Error",
-                   extraction_error[0] ? extraction_error : "Game-data preparation failed. See the diagnostic log.");
+    // The interactive launcher prepares the game files inside its own window.
+    // This also handles direct command-line launches that bypass the launcher.
+    std::string extraction_error;
+    if (!mp7_prepare_disc_files(disc_image, game_root, nullptr, &extraction_error)) {
+        show_error("Cruise Navigator - Disc Error", extraction_error);
         return 1;
     }
 
