@@ -166,7 +166,7 @@ jobs:
 
       - name: Build native Windows executable
         shell: powershell
-        run: cmake --build build --target CruiseNavigator --parallel 2 --verbose
+        run: cmake --build build --target CruiseNavigator --parallel 4 --verbose
 
       - name: Collect release files
         shell: powershell

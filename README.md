@@ -41,7 +41,7 @@ cmake -S . -B build -G Ninja `
   -DCMAKE_CXX_USING_LINKER_LLD="C:\Program Files\LLVM\bin\lld-link.exe" `
   -DCMAKE_C_USING_LINKER_MODE=TOOL `
   -DCMAKE_CXX_USING_LINKER_MODE=TOOL
-cmake --build build --target CruiseNavigator --parallel 2
+cmake --build build --target CruiseNavigator --parallel 4
 ```
 
 CMake fetches the pinned gcrecomp revision, uses the supplied prebuilt SDL2 package, selects LLVM's `lld-link` for the final Windows link, and uses sccache to reuse C/C++ compilation results. The build copies `SDL2.dll` beside `CruiseNavigator.exe`. The generated MP7 source is consumed from `mp7-gcrecomp-out`; it is not copied into the public repository.
