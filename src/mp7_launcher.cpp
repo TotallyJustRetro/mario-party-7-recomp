@@ -820,6 +820,7 @@ struct DiscProgressView {
     bool finished = false;
     bool failed = false;
     Uint32 last_tick = 0;
+    Uint32 last_render_tick = 0;
     float animation = 0.0f;
     uint64_t bytes_completed = 0;
     uint64_t bytes_total = 0;
@@ -889,7 +890,7 @@ static void render_disc_progress(DiscProgressView& view) {
     fill_rounded(rend, 24, 270, W - 48, 30, 8, C_DARK);
     draw_rect(rend, 24, 270, W - 48, 30, C_BORDER);
     const int bar_width = static_cast<int>((W - 52) * ratio);
-    if (bar_width > 0) fill_rounded(rend, 26, 272, bar_width, 26, 6, C_TEAL);
+    if (bar_width > 0) fill_rect(rend, 26, 272, bar_width, 26, C_TEAL);
 
     char progress_text[256] = {};
     const double copied_mb = static_cast<double>(view.bytes_completed) / (1024.0 * 1024.0);
@@ -961,7 +962,11 @@ static void update_disc_progress(void* user_data,
             view->closed = true;
         }
     }
-    render_disc_progress(*view);
+    const Uint32 now = SDL_GetTicks();
+    if (view->last_render_tick == 0 || now - view->last_render_tick >= 80) {
+        view->last_render_tick = now;
+        render_disc_progress(*view);
+    }
 }
 
 bool launcher_prepare_disc_with_progress(const char* disc_image,
@@ -1024,6 +1029,7 @@ bool launcher_prepare_disc_with_progress(const char* disc_image,
     SDL_SetRenderDrawBlendMode(view.renderer, SDL_BLENDMODE_NONE);
     font_init(view.renderer);
     view.last_tick = SDL_GetTicks();
+    view.last_render_tick = view.last_tick;
     cn_log(0, "Preparing Mario Party 7 game files from: %s", disc_image);
     cn_log(0, "Destination: %s", game_root);
     render_disc_progress(view);
@@ -1063,7 +1069,7 @@ bool launcher_prepare_disc_with_progress(const char* disc_image,
             }
             if (!view.closed) {
                 render_disc_progress(view);
-                SDL_Delay(16);
+                SDL_Delay(80);
             }
         }
         if (error_out && error_out_size > 0) {
