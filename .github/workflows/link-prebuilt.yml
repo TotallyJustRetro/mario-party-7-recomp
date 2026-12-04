@@ -6,6 +6,9 @@ on:
     paths:
       - ".github/workflows/link-prebuilt.yml"
       - ".github/workflows/build.yml"
+      - "src/mp7_main.cpp"
+      - "src/mp7_launcher.cpp"
+      - "src/mp7_disc.cpp"
   workflow_dispatch:
 
 permissions:
