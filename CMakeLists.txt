@@ -161,7 +161,6 @@ if(NOT MP7_BUILD_GROUP)
         gcrecomp_gx
         gcrecomp_audio
         gcrecomp_input
-        SDL2::SDL2main
         SDL2::SDL2
         comdlg32
         shell32
