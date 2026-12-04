@@ -100,7 +100,7 @@ jobs:
           $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
           $result = Join-Path $env:GITHUB_WORKSPACE "black-screen-guest-loop.txt"
           "Runtime targets: 0x800ACB9C, 0x370002CC, 0x3700019C" | Set-Content -LiteralPath $result -Encoding utf8
-          foreach ($target in @("0x800ACB9C", "0x800ABB08", "0x800ABD68", "0x800ABDF8", "0x800AC4DC", "0x800ACA40", "0x370002CC", "0x3700019C")) {
+          foreach ($target in @("0x800ACB9C", "0x800ABB08", "0x800ABD68", "0x800ABDF8", "0x800AC4DC", "0x800ACA40", "0x800ACA94", "0x370002CC", "0x3700019C")) {
             "" | Add-Content -LiteralPath $result
             "===== $target =====" | Add-Content -LiteralPath $result
             $hits = @($files | Select-String -SimpleMatch -Pattern $target)
@@ -164,7 +164,7 @@ jobs:
           }
           "" | Add-Content -LiteralPath $result
           "===== DVD low-level helper symbol references =====" | Add-Content -LiteralPath $result
-          foreach ($name in @("DVDLowReset", "DVDLowReadDiskID", "DVDLowRead")) {
+          foreach ($name in @("DVDLowReset", "DVDLowReadDiskID", "DVDLowRead", "DVDLowSeek", "DVDLowReadID", "fn_800ac4dc")) {
             "----- $name -----" | Add-Content -LiteralPath $result
             $hits = @($files | Select-String -SimpleMatch -Pattern $name -Context 20,40)
             foreach ($hit in $hits | Select-Object -First 30) {
@@ -181,7 +181,11 @@ jobs:
           }
           $register = Join-Path $generated "recomp_register.cpp"
           "===== Function registration near target =====" | Add-Content -LiteralPath $result
-          $registrationHits = @(Select-String -Path $register -Pattern "800ACB9C" -SimpleMatch)
+          foreach ($address in @("800ACB9C", "800ACA40", "800ACA94")) {
+            "===== Registration for $address =====" | Add-Content -LiteralPath $result
+            $registrationHits = @(Select-String -Path $register -Pattern $address -SimpleMatch)
+            foreach ($hit in $registrationHits) { $hit.Line | Add-Content -LiteralPath $result }
+          }
           foreach ($hit in $registrationHits) { $hit.Line | Add-Content -LiteralPath $result }
           Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
@@ -213,7 +217,7 @@ jobs:
             if (Test-Path -LiteralPath $path) {
               "" | Add-Content -LiteralPath $result
               "===== $name symbol declarations / registration =====" | Add-Content -LiteralPath $result
-              $hits = @(Select-String -LiteralPath $path -Pattern "DVDReadDiskID|DVDReset|DVDGetDriveStatus")
+              $hits = @(Select-String -LiteralPath $path -Pattern "DVDReadDiskID|DVDReset|DVDGetDriveStatus|DVDLowReset|DVDLowReadDiskID|DVDLowRead|DVDLowSeek|DVDLowReadID|800ACA94")
               foreach ($hit in $hits | Select-Object -First 100) {
                 "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
               }
