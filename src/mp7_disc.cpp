@@ -106,12 +106,34 @@ bool get_fst_name(const std::vector<uint8_t>& fst,
     return !name.empty();
 }
 
+
+struct DiscProgressState {
+    Mp7DiscProgressCallback callback = nullptr;
+    void* user_data = nullptr;
+    uint64_t bytes_completed = 0;
+    uint64_t bytes_total = 0;
+    size_t files_completed = 0;
+    size_t files_total = 0;
+};
+
+void report_progress(DiscProgressState* progress,
+                     const char* stage,
+                     const char* current_file) {
+    if (!progress || !progress->callback) return;
+    progress->callback(progress->user_data, stage,
+                       progress->bytes_completed, progress->bytes_total,
+                       progress->files_completed, progress->files_total,
+                       current_file ? current_file : "");
+}
+
 bool copy_disc_file(std::ifstream& image,
                     uint64_t image_size,
                     uint32_t source_offset,
                     uint32_t length,
                     const fs::path& destination,
-                    std::string& error) {
+                    std::string& error,
+                    DiscProgressState* progress,
+                    const std::string& disc_path) {
     const uint64_t start = source_offset;
     const uint64_t end = start + static_cast<uint64_t>(length);
     if (end < start || end > image_size) {
@@ -133,6 +155,7 @@ bool copy_disc_file(std::ifstream& image,
     }
 
     std::array<char, kCopyBufferBytes> buffer{};
+    const uint64_t file_base_bytes = progress ? progress->bytes_completed : 0;
     uint64_t remaining = length;
     uint64_t position = start;
     while (remaining) {
@@ -155,6 +178,15 @@ bool copy_disc_file(std::ifstream& image,
         }
         position += chunk;
         remaining -= chunk;
+        if (progress) {
+            progress->bytes_completed = file_base_bytes + (static_cast<uint64_t>(length) - remaining);
+            report_progress(progress, "Extracting game files", disc_path.c_str());
+        }
+    }
+    if (progress) {
+        progress->bytes_completed = file_base_bytes + static_cast<uint64_t>(length);
+        ++progress->files_completed;
+        report_progress(progress, "Extracting game files", disc_path.c_str());
     }
     return true;
 }
@@ -192,13 +224,22 @@ bool mp7_disc_cache_is_current(const fs::path& image_path, const fs::path& game_
 bool mp7_prepare_disc_files(const fs::path& image_path,
                             const fs::path& game_root,
                             bool* extracted_now,
-                            std::string* error_out) {
+                            std::string* error_out,
+                            Mp7DiscProgressCallback progress_callback,
+                            void* progress_user_data) {
     if (extracted_now) *extracted_now = false;
     if (error_out) error_out->clear();
     auto fail = [&](const std::string& message) {
         if (error_out) *error_out = message;
+        if (progress_callback) {
+            progress_callback(progress_user_data, "Preparation failed", 0, 0, 0, 0, message.c_str());
+        }
         return false;
     };
+    if (progress_callback) {
+        const std::string image_name = image_path.string();
+        progress_callback(progress_user_data, "Validating disc image", 0, 0, 0, 0, image_name.c_str());
+    }
 
     std::error_code ec;
     const uint64_t image_size = fs::file_size(image_path, ec);
@@ -233,7 +274,10 @@ bool mp7_prepare_disc_files(const fs::path& image_path,
 
     const std::string signature = cache_signature(disc_id, image_size, modified_ticks, fst_offset, fst_size);
     const fs::path marker_path = game_root.parent_path() / "mp7-extraction.info";
-    if (mp7_disc_cache_is_current(image_path, game_root)) return true;
+    if (mp7_disc_cache_is_current(image_path, game_root)) {
+        if (progress_callback) progress_callback(progress_user_data, "Game files already prepared", 1, 1, 1, 1, game_root.string().c_str());
+        return true;
+    }
 
     std::vector<uint8_t> fst(fst_size);
     if (!read_at(image, fst_offset, fst.data(), fst.size())) {
@@ -271,15 +315,20 @@ bool mp7_prepare_disc_files(const fs::path& image_path,
     std::vector<DirectoryFrame> directories;
     directories.push_back({entry_count, "", fs::path{}});
     std::unordered_map<std::string, std::unordered_set<std::string>> used_names;
-    size_t files_done = 0;
     size_t files_total = 0;
+    uint64_t total_bytes = 0;
 
-    // Count regular files first so progress is meaningful in the diagnostic log.
+    // Count regular files and their sizes so progress measures actual copied bytes.
     for (uint32_t i = 1; i < entry_count; ++i) {
         const uint8_t* entry = fst.data() + static_cast<size_t>(i) * kFstEntryBytes;
         const uint32_t type_and_name = read_be32(entry);
-        if ((type_and_name >> 24) == 0) ++files_total;
+        if ((type_and_name >> 24) == 0) {
+            ++files_total;
+            total_bytes += read_be32(entry + 8);
+        }
     }
+    DiscProgressState progress{progress_callback, progress_user_data, 0, total_bytes, 0, files_total};
+    report_progress(&progress, "Preparing extraction", "Creating temporary game-data folder");
 
     for (uint32_t i = 1; i < entry_count; ++i) {
         while (directories.size() > 1 && i >= directories.back().end_index) directories.pop_back();
@@ -338,7 +387,8 @@ bool mp7_prepare_disc_files(const fs::path& image_path,
             const uint32_t data_offset = read_be32(entry + 4);
             const uint32_t data_size = read_be32(entry + 8);
             std::string copy_error;
-            if (!copy_disc_file(image, image_size, data_offset, data_size, destination, copy_error)) {
+            if (!copy_disc_file(image, image_size, data_offset, data_size, destination, copy_error,
+                                &progress, disc_path)) {
                 path_map.close();
                 fs::remove_all(temp_root, ec);
                 fs::remove(temp_map, ec);
@@ -351,14 +401,10 @@ bool mp7_prepare_disc_files(const fs::path& image_path,
                 fs::remove(temp_map, ec);
                 return fail("Could not write the game-data path map.");
             }
-            ++files_done;
-            if (files_total && (files_done == files_total || files_done % 250 == 0)) {
-                const unsigned percent = static_cast<unsigned>((files_done * 100) / files_total);
-                std::fprintf(stderr, "[disc] Extracting game files: %u%% (%zu/%zu)\n", percent, files_done, files_total);
-            }
         }
     }
 
+    report_progress(&progress, "Finalizing game-data cache", nullptr);
     path_map.close();
     if (!path_map) {
         fs::remove_all(temp_root, ec);
@@ -405,6 +451,7 @@ bool mp7_prepare_disc_files(const fs::path& image_path,
     }
 
     if (extracted_now) *extracted_now = true;
-    std::fprintf(stderr, "[disc] Extracted %zu game files to %s\n", files_done, game_root.string().c_str());
+    report_progress(&progress, "Preparation complete", game_root.string().c_str());
+    std::fprintf(stderr, "[disc] Extracted %zu game files to %s\n", progress.files_completed, game_root.string().c_str());
     return true;
 }
