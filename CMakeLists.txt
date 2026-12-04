@@ -59,8 +59,8 @@ if(NOT MP7_BUILD_GROUP)
     foreach(required_sdl2_file IN ITEMS
         "${MP7_SDL2_INCLUDE_DIR}/SDL.h"
         "${MP7_SDL2_RUNTIME_DLL}")
-        if(NOT EXISTS "${dollar}{required_sdl2_file}")
-            message(FATAL_ERROR "The SDL2 package is missing: ${dollar}{required_sdl2_file}")
+        if(NOT EXISTS "${required_sdl2_file}")
+            message(FATAL_ERROR "The SDL2 package is missing: ${required_sdl2_file}")
         endif()
     endforeach()
 endif()
