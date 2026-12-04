@@ -154,7 +154,8 @@ bool copy_disc_file(std::ifstream& image,
         return false;
     }
 
-    std::array<char, kCopyBufferBytes> buffer{};
+    // Keep the 1 MiB copy buffer off the worker thread's limited default stack.
+    std::vector<char> buffer(kCopyBufferBytes);
     const uint64_t file_base_bytes = progress ? progress->bytes_completed : 0;
     uint64_t remaining = length;
     uint64_t position = start;
