@@ -173,12 +173,12 @@ jobs:
         run: |
           $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
           $result = Join-Path $env:GITHUB_WORKSPACE "dvd-init-inspection.txt"
+          $sourceFiles = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
           $patterns = @("DVDReadDiskID", "DVDReset", "DVDGetDriveStatus")
           foreach ($pattern in $patterns) {
             "" | Add-Content -LiteralPath $result
             "===== $pattern =====" | Add-Content -LiteralPath $result
-            $hits = @($files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp" |
-              Select-String -SimpleMatch -Pattern $pattern)
+            $hits = @($sourceFiles | Select-String -SimpleMatch -Pattern $pattern)
             foreach ($hit in $hits | Select-Object -First 40) {
               "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
               $source = Get-Content -LiteralPath $hit.Path
