@@ -1,0 +1,230 @@
+name: Link Cruise Navigator from existing object artifacts
+
+on:
+  pull_request:
+    branches: [test-parallel-cmake-source-groups]
+    paths:
+      - ".github/workflows/link-prebuilt.yml"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  link:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out build project
+        uses: actions/checkout@v4
+
+      - name: Check out private generated MP7 source bundle
+        uses: actions/checkout@v4
+        with:
+          repository: TotallyJustRetro/mp7-recomp-private-sources
+          ref: main
+          token: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+          path: private-mp7-sources
+          persist-credentials: false
+
+      - name: Extract generated source files
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE "private-mp7-sources\\mp7-gcrecomp-output.zip"
+          if (-not (Test-Path -LiteralPath $archive)) { throw "Missing private generated source archive." }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:GITHUB_WORKSPACE -Force
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          foreach ($name in @("recomp_0000.cpp", "recomp_register.cpp", "recomp_funcs.h", "recomp_common.h")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $generated $name))) { throw "Missing generated source: $name" }
+          }
+
+      # Eight standard-release object groups already completed in Run #61.
+      - name: Download DOL objects from Run 61
+        uses: actions/download-artifact@v4
+        with:
+          name: game-objects-dol
+          path: prebuilt-game-objects/dol
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: TotallyJustRetro/mario-party-7-recomp
+          run-id: 47362380906
+
+      - name: Download REL-0 objects from Run 61
+        uses: actions/download-artifact@v4
+        with:
+          name: game-objects-rel-0
+          path: prebuilt-game-objects/rel-0
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: TotallyJustRetro/mario-party-7-recomp
+          run-id: 47362380906
+
+      - name: Download REL-1 objects from Run 61
+        uses: actions/download-artifact@v4
+        with:
+          name: game-objects-rel-1
+          path: prebuilt-game-objects/rel-1
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: TotallyJustRetro/mario-party-7-recomp
+          run-id: 47362380906
+
+      - name: Download REL-2 objects from Run 61
+        uses: actions/download-artifact@v4
+        with:
+          name: game-objects-rel-2
+          path: prebuilt-game-objects/rel-2
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: TotallyJustRetro/mario-party-7-recomp
+          run-id: 47362380906
+
+      - name: Download REL-3 objects from Run 61
+        uses: actions/download-artifact@v4
+        with:
+          name: game-objects-rel-3
+          path: prebuilt-game-objects/rel-3
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: TotallyJustRetro/mario-party-7-recomp
+          run-id: 47362380906
+
+      - name: Download REL-4 objects from Run 61
+        uses: actions/download-artifact@v4
+        with:
+          name: game-objects-rel-4
+          path: prebuilt-game-objects/rel-4
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: TotallyJustRetro/mario-party-7-recomp
+          run-id: 47362380906
+
+      - name: Download REL-6 objects from Run 61
+        uses: actions/download-artifact@v4
+        with:
+          name: game-objects-rel-6
+          path: prebuilt-game-objects/rel-6
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: TotallyJustRetro/mario-party-7-recomp
+          run-id: 47362380906
+
+      - name: Download REL-7 objects from Run 61
+        uses: actions/download-artifact@v4
+        with:
+          name: game-objects-rel-7
+          path: prebuilt-game-objects/rel-7
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: TotallyJustRetro/mario-party-7-recomp
+          run-id: 47362380906
+
+      # REL-5 is supplied by Run #64, compiled with /Od /Ob0.
+      - name: Download optimized-away REL-5 replacement objects from Run 64
+        uses: actions/download-artifact@v4
+        with:
+          name: game-objects-rel-5
+          path: prebuilt-game-objects/rel-5
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: TotallyJustRetro/mario-party-7-recomp
+          run-id: 47420927166
+
+      - name: Verify complete generated object set
+        shell: powershell
+        run: |
+          $groups = Get-ChildItem -Path prebuilt-game-objects -Directory
+          $expectedGroups = @("dol", "rel-0", "rel-1", "rel-2", "rel-3", "rel-4", "rel-5", "rel-6", "rel-7")
+          $actualGroups = @($groups | Select-Object -ExpandProperty Name | Sort-Object)
+          $expectedSorted = @($expectedGroups | Sort-Object)
+          if (Compare-Object $expectedSorted $actualGroups) { throw "The nine expected object groups are not all present." }
+
+          $objects = @(Get-ChildItem -Path prebuilt-game-objects -Filter "*.obj" -Recurse)
+          if ($objects.Count -ne 517) { throw "Expected 517 generated game object files, found $($objects.Count)." }
+          Write-Host "Verified all $($objects.Count) generated game object files."
+          Get-ChildItem prebuilt-game-objects -Directory | ForEach-Object {
+            $count = @(Get-ChildItem $_.FullName -Filter "*.obj" -Recurse).Count
+            Write-Host ("GROUP {0}: {1} object files" -f $_.Name, $count)
+          }
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install LLVM linker
+        shell: powershell
+        run: |
+          choco install llvm --yes --no-progress
+          $lld = Join-Path $env:ProgramFiles "LLVM\\bin\\lld-link.exe"
+          if (-not (Test-Path -LiteralPath $lld)) { throw "lld-link.exe was not installed." }
+          & $lld --version
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("LLVM_LINKER=$lld" + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
+
+      - name: Install Ninja
+        shell: powershell
+        run: choco install ninja --yes --no-progress
+
+      - name: Download prebuilt SDL2 for Visual C
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "SDL2-devel-2.32.10-VC.zip"
+          $extractRoot = Join-Path $env:RUNNER_TEMP "sdl2-devel"
+          New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+          $downloadUrls = @("https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-VC.zip", "https://www.libsdl.org/release/SDL2-devel-2.32.10-VC.zip")
+          $downloaded = $false
+          foreach ($downloadUrl in $downloadUrls) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              try {
+                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+                & curl.exe --fail --location --silent --show-error --retry 2 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 180 --output $archive $downloadUrl
+                if ($LASTEXITCODE -ne 0) { throw "curl exited with $LASTEXITCODE" }
+                if ((Get-Item -LiteralPath $archive).Length -ne 7172966) { throw "SDL2 archive size mismatch." }
+                $downloaded = $true
+                break
+              } catch {
+                Write-Warning "SDL2 download failed: $($_.Exception.Message)"
+                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+                if ($attempt -lt 3) { Start-Sleep -Seconds (2 * $attempt) }
+              }
+            }
+            if ($downloaded) { break }
+          }
+          if (-not $downloaded) { throw "Could not download official SDL2 package." }
+          Expand-Archive -LiteralPath $archive -DestinationPath $extractRoot -Force
+          $packageRoot = Join-Path $extractRoot "SDL2-2.32.10"
+          foreach ($item in @("cmake\\sdl2-config.cmake", "include\\SDL.h", "lib\\x64\\SDL2.lib", "lib\\x64\\SDL2main.lib", "lib\\x64\\SDL2.dll")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $packageRoot $item))) { throw "SDL2 package missing $item" }
+          }
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("SDL2_DIR=" + (Join-Path $packageRoot "cmake") + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
+
+      - name: Configure final executable link
+        shell: powershell
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\\mp7-gcrecomp-out" "-DMP7_EXTERNAL_GAME_OBJECTS_DIR=$env:GITHUB_WORKSPACE\\prebuilt-game-objects" "-DSDL2_DIR=$env:SDL2_DIR" -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_C_USING_LINKER_LLD=$env:LLVM_LINKER" "-DCMAKE_CXX_USING_LINKER_LLD=$env:LLVM_LINKER" -DCMAKE_C_USING_LINKER_MODE=TOOL -DCMAKE_CXX_USING_LINKER_MODE=TOOL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build gcrecomp runtime libraries
+        shell: powershell
+        run: |
+          cmake --build build --target gcrecomp_runtime gcrecomp_gx gcrecomp_audio gcrecomp_input --parallel 2 --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Link Cruise Navigator executable
+        shell: powershell
+        run: |
+          cmake --build build --target CruiseNavigator --parallel 2 --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect release files
+        shell: powershell
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE "build\\CruiseNavigator.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "CruiseNavigator.exe was not produced." }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath $exe -Destination dist
+          $sdl = Join-Path $env:GITHUB_WORKSPACE "build\\SDL2.dll"
+          if (-not (Test-Path -LiteralPath $sdl)) { throw "SDL2.dll was not produced." }
+          Copy-Item -LiteralPath $sdl -Destination dist
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload Windows executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: CruiseNavigator-prebuilt-objects-windows
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
