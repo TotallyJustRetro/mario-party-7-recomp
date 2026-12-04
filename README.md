@@ -38,7 +38,9 @@ cmake -S . -B build -G Ninja `
   -DCMAKE_CXX_COMPILER_LAUNCHER=sccache `
   -DCMAKE_LINKER_TYPE=LLD `
   -DCMAKE_C_USING_LINKER_LLD="C:\Program Files\LLVM\bin\lld-link.exe" `
-  -DCMAKE_CXX_USING_LINKER_LLD="C:\Program Files\LLVM\bin\lld-link.exe"
+  -DCMAKE_CXX_USING_LINKER_LLD="C:\Program Files\LLVM\bin\lld-link.exe" `
+  -DCMAKE_C_USING_LINKER_MODE=TOOL `
+  -DCMAKE_CXX_USING_LINKER_MODE=TOOL
 cmake --build build --target CruiseNavigator --parallel 2
 ```
 
