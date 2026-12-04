@@ -9,8 +9,6 @@
 #endif
 
 // The launcher defines WinMain itself, so keep this host entry point as plain main().
-#define SDL_MAIN_HANDLED
-#include <SDL.h>
 
 #include "gcrecomp/runtime.h"
 #include "gcrecomp/gp/gp.h"

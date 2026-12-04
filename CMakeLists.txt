@@ -51,22 +51,16 @@ if(NOT MP7_BUILD_GROUP)
             "SDL2 was not found. Download SDL2-devel-2.32.10-VC.zip, extract it, "
             "and pass -DSDL2_DIR=<SDL2-2.32.10>/cmake.")
     endif()
-    find_package(SDL2 REQUIRED CONFIG COMPONENTS SDL2 SDL2main)
-
-    # SDL2 and SDL3 set conflicting INTERFACE_SDL_VERSION values when both
-    # imported targets are attached to CruiseNavigator. The launcher needs
-    # SDL2 only for headers and its import library, so isolate those usage
-    # requirements and link the VC package files directly.
+    # SDL2 is loaded dynamically for the launcher UI because SDL3 is linked
+    # statically for the game's GP renderer. This avoids duplicate SDL_* exports.
     get_filename_component(MP7_SDL2_PACKAGE_ROOT "${SDL2_DIR}" DIRECTORY)
     set(MP7_SDL2_INCLUDE_DIR "${MP7_SDL2_PACKAGE_ROOT}/include")
-    set(MP7_SDL2_IMPORT_LIBRARY "${MP7_SDL2_PACKAGE_ROOT}/lib/x64/SDL2.lib")
     set(MP7_SDL2_RUNTIME_DLL "${MP7_SDL2_PACKAGE_ROOT}/lib/x64/SDL2.dll")
     foreach(required_sdl2_file IN ITEMS
         "${MP7_SDL2_INCLUDE_DIR}/SDL.h"
-        "${MP7_SDL2_IMPORT_LIBRARY}"
         "${MP7_SDL2_RUNTIME_DLL}")
-        if(NOT EXISTS "${required_sdl2_file}")
-            message(FATAL_ERROR "The SDL2 package is missing: ${required_sdl2_file}")
+        if(NOT EXISTS "${dollar}{required_sdl2_file}")
+            message(FATAL_ERROR "The SDL2 package is missing: ${dollar}{required_sdl2_file}")
         endif()
     endforeach()
 endif()
@@ -189,7 +183,6 @@ if(NOT MP7_BUILD_GROUP)
         gcrecomp_gp
         gcrecomp_audio
         gcrecomp_input
-        "${MP7_SDL2_IMPORT_LIBRARY}"
         comdlg32
         shell32
         ole32)

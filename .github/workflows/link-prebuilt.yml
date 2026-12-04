@@ -269,7 +269,7 @@ jobs:
           if (-not $downloaded) { throw "Could not download official SDL2 package." }
           Expand-Archive -LiteralPath $archive -DestinationPath $extractRoot -Force
           $packageRoot = Join-Path $extractRoot "SDL2-2.32.10"
-          foreach ($item in @("cmake\sdl2-config.cmake", "include\SDL.h", "lib\x64\SDL2.lib", "lib\x64\SDL2main.lib", "lib\x64\SDL2.dll")) {
+          foreach ($item in @("include\SDL.h", "lib\x64\SDL2.dll")) {
             if (-not (Test-Path -LiteralPath (Join-Path $packageRoot $item))) { throw "SDL2 package missing $item" }
           }
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("SDL2_DIR=" + (Join-Path $packageRoot "cmake") + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))

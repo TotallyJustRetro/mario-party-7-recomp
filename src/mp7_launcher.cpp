@@ -15,7 +15,7 @@
 
 #include "mp7_launcher.h"
 #include "mp7_disc.h"
-#include <SDL.h>
+#include "mp7_sdl2_dynamic.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
