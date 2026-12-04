@@ -113,8 +113,10 @@ static void cfg_save_config() {
 typedef struct { char text[CN_LINE]; int level; } CnLine;
 static CnLine s_log[CN_LOG_MAX];
 static int s_log_head = 0, s_log_n = 0;
+static std::mutex s_log_mutex;
 
 void cn_log(int level, const char* fmt, ...) {
+    std::lock_guard<std::mutex> log_lock(s_log_mutex);
     va_list ap; va_start(ap, fmt);
     CnLine* ll = &s_log[s_log_head % CN_LOG_MAX];
     time_t t = time(NULL); struct tm* tm_ = localtime(&t);
