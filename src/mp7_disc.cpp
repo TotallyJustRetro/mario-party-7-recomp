@@ -231,9 +231,6 @@ bool mp7_prepare_disc_files(const fs::path& image_path,
     if (error_out) error_out->clear();
     auto fail = [&](const std::string& message) {
         if (error_out) *error_out = message;
-        if (progress_callback) {
-            progress_callback(progress_user_data, "Preparation failed", 0, 0, 0, 0, message.c_str());
-        }
         return false;
     };
     if (progress_callback) {
