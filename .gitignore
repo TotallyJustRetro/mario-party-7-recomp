@@ -1,0 +1,8 @@
+/build/
+/dist/
+/mp7-gcrecomp-out/
+/private-mp7-sources/
+/CruiseNavigatorData/
+*.cfg
+*.log
+*.dmp
