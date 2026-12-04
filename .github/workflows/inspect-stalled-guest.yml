@@ -143,12 +143,22 @@ jobs:
           foreach ($offset in @("-28100", "-28104", "-28108", "-28116", "-28120", "-28124")) {
             "----- r13 $offset -----" | Add-Content -LiteralPath $result
             $pattern = 'MEM_WRITE(?:8|16|32)\(ctx->r\[13\] \+ ' + [regex]::Escape($offset) + ','
-            $hits = @($files | Select-String -Pattern $pattern)
+            $hits = @($files | Select-String -Pattern $pattern -Context 8,16)
             foreach ($hit in $hits | Select-Object -First 30) {
               "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $signature = "Containing function: not found"
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 600; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $signature = "Containing function: " + $source[$i].Trim()
+                  break
+                }
+              }
+              $signature | Add-Content -LiteralPath $result
               foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
               $hit.Line | Add-Content -LiteralPath $result
               foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
             }
             if ($hits.Count -eq 0) { "No stores found." | Add-Content -LiteralPath $result }
           }
