@@ -46,7 +46,7 @@ jobs:
     needs: source-check
     if: needs.source-check.outputs.configured == 'true'
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -116,6 +116,7 @@ jobs:
           Write-Host "Compiler monitoring interval: 30 seconds."
           $started = Get-Date
           $lastCpuByPid = @{}
+          $lastCommandByPid = @{}
           $lastStdoutLength = 0
           $build = Start-Process -FilePath "cmake.exe" -ArgumentList "--build build --target mp7_recompiled_game --parallel 1 --verbose" -NoNewWindow -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
 
@@ -126,21 +127,40 @@ jobs:
             $elapsed = [math]::Round(((Get-Date) - $started).TotalMinutes, 1)
             Write-Host "HEARTBEAT elapsed=$elapsed min; build PID=$($build.Id); build still running."
 
-            $processes = @(Get-Process -Name cl, ninja, cmake -ErrorAction SilentlyContinue)
+            $processes = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -in @("cl.exe", "ninja.exe", "cmake.exe") })
             if ($processes.Count -eq 0) {
               Write-Host "No cl.exe, ninja.exe, or cmake.exe process was visible in this sample."
             }
             foreach ($process in $processes) {
+              $processId = [int]$process.ProcessId
+              $stats = Get-Process -Id $processId -ErrorAction SilentlyContinue
               $cpuSeconds = 0.0
-              try { $cpuSeconds = [double]$process.CPU } catch {}
-              $delta = 0.0
-              if ($lastCpuByPid.ContainsKey($process.Id)) {
-                $delta = $cpuSeconds - [double]$lastCpuByPid[$process.Id]
+              $memoryMiB = 0.0
+              $threadCount = 0
+              if ($stats) {
+                try { $cpuSeconds = [double]$stats.CPU } catch {}
+                $memoryMiB = [math]::Round($stats.WorkingSet64 / 1MB, 1)
+                $threadCount = $stats.Threads.Count
               }
-              $lastCpuByPid[$process.Id] = $cpuSeconds
-              $memoryMiB = [math]::Round($process.WorkingSet64 / 1MB, 1)
-              Write-Host ("PROCESS name={0} pid={1} cpu_total={2:N1}s cpu_last_30s={3:N1}s memory={4:N1}MiB threads={5}" -f $process.ProcessName, $process.Id, $cpuSeconds, $delta, $memoryMiB, $process.Threads.Count)
+              $delta = 0.0
+              if ($lastCpuByPid.ContainsKey($processId)) {
+                $delta = $cpuSeconds - [double]$lastCpuByPid[$processId]
+              }
+              $lastCpuByPid[$processId] = $cpuSeconds
+              $commandLine = [string]$process.CommandLine
+              $sourceName = "not-detected"
+              if ($commandLine -match '(?i)\s-c\s+"?([^"]+?\.cpp)"?(?:\s|$)') {
+                $sourceName = [System.IO.Path]::GetFileName($Matches[1])
+              }
+              Write-Host ("PROCESS name={0} pid={1} source={2} cpu_total={3:N1}s cpu_last_30s={4:N1}s memory={5:N1}MiB threads={6}" -f $process.Name, $processId, $sourceName, $cpuSeconds, $delta, $memoryMiB, $threadCount)
+              if ($process.Name -eq "cl.exe" -and $lastCommandByPid[$processId] -ne $commandLine) {
+                Write-Host ("COMPILER_COMMAND pid={0} {1}" -f $processId, $commandLine)
+                $lastCommandByPid[$processId] = $commandLine
+              }
             }
+            $objectRoot = "build\CMakeFiles\mp7_recompiled_game.dir"
+            $objectCount = @(Get-ChildItem -Path $objectRoot -Filter "*.obj" -Recurse -ErrorAction SilentlyContinue).Count
+            Write-Host ("PROGRESS generated_objects={0}/66" -f $objectCount)
 
             if (Test-Path -LiteralPath $stdout) {
               $length = (Get-Item -LiteralPath $stdout).Length
