@@ -52,7 +52,7 @@ jobs:
       max-parallel: 5
       matrix:
         group: [dol, rel-0, rel-1, rel-2, rel-3, rel-4, rel-5, rel-6, rel-7]
-    name: Compile generated \${{ matrix.group }}
+    name: Compile generated ${{ matrix.group }}
     steps:
       - name: Check out public build project
         uses: actions/checkout@v4
@@ -62,7 +62,7 @@ jobs:
         with:
           repository: TotallyJustRetro/mp7-recomp-private-sources
           ref: main
-          token: \${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+          token: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
           path: private-mp7-sources
           persist-credentials: false
 
@@ -85,7 +85,7 @@ jobs:
       - name: Create size-balanced source manifest
         shell: powershell
         run: |
-          python tools/partition_generated_sources.py --root "$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" --group "\${{ matrix.group }}" --rel-groups 8 --output "$env:GITHUB_WORKSPACE\build-source-group.txt"
+          python tools/partition_generated_sources.py --root "$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" --group "${{ matrix.group }}" --rel-groups 8 --output "$env:GITHUB_WORKSPACE\build-source-group.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Set up MSVC
@@ -100,7 +100,7 @@ jobs:
       - name: Configure compile-only source group
         shell: powershell
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" "-DMP7_BUILD_GROUP=\${{ matrix.group }}" "-DMP7_GROUP_MANIFEST=$env:GITHUB_WORKSPACE\build-source-group.txt"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" "-DMP7_BUILD_GROUP=${{ matrix.group }}" "-DMP7_GROUP_MANIFEST=$env:GITHUB_WORKSPACE\build-source-group.txt"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compile generated game objects
@@ -112,7 +112,7 @@ jobs:
       - name: Upload generated object files
         uses: actions/upload-artifact@v4
         with:
-          name: game-objects-\${{ matrix.group }}
+          name: game-objects-${{ matrix.group }}
           path: build/CMakeFiles/mp7_recompiled_game.dir/**/*.obj
           if-no-files-found: error
           retention-days: 3
@@ -130,7 +130,7 @@ jobs:
         with:
           repository: TotallyJustRetro/mp7-recomp-private-sources
           ref: main
-          token: \${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+          token: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
           path: private-mp7-sources
           persist-credentials: false
 
