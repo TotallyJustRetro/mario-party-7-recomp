@@ -101,14 +101,16 @@ int main(int argc, char** argv) {
         const std::string message =
             "Cruise Navigator needs to prepare the game files on this PC. On the first launch, "
             "it will extract the disc contents to:\n\n" + game_root.string() +
-            "\n\nThis may take a few minutes and requires enough free disk space. "
+            "\n\nA progress window will show the current file, percentage, and live log. "
             "The files stay on this PC and are not uploaded.";
         MessageBoxA(nullptr, message.c_str(), "Cruise Navigator - Preparing Game", MB_OK | MB_ICONINFORMATION);
     }
 #endif
-    std::string extraction_error;
-    if (!mp7_prepare_disc_files(disc_image, game_root, nullptr, &extraction_error)) {
-        show_error("Cruise Navigator - Disc Error", extraction_error);
+    char extraction_error[4096] = {};
+    if (!launcher_prepare_disc_with_progress(disc_image, game_root_buffer,
+                                             extraction_error, static_cast<int>(sizeof(extraction_error)))) {
+        show_error("Cruise Navigator - Disc Error",
+                   extraction_error[0] ? extraction_error : "Game-data preparation failed. See the diagnostic log.");
         return 1;
     }
 
