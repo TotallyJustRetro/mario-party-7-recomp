@@ -265,7 +265,7 @@ bool launcher_get_diagnostic_log_path(char* out, int out_len) {
     char exe[MAX_PATH] = {};
     const DWORD length = GetModuleFileNameA(NULL, exe, static_cast<DWORD>(sizeof(exe)));
     if (length == 0 || length >= sizeof(exe)) return false;
-    char* slash = std::strrchr(exe, '\\');
+    char* slash = strrchr(exe, '\\');
     if (slash) *slash = 0;
     const int written = std::snprintf(out, static_cast<size_t>(out_len),
                                       "%s\\crash\\runtime.log", exe);
