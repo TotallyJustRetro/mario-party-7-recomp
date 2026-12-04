@@ -93,6 +93,59 @@ jobs:
           }
           Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
+      - name: Inspect current black-screen guest loop
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "black-screen-guest-loop.txt"
+          "Runtime targets: 0x800ACB9C, 0x370002CC, 0x3700019C" | Set-Content -LiteralPath $result -Encoding utf8
+          foreach ($target in @("0x800ACB9C", "0x370002CC", "0x3700019C")) {
+            "" | Add-Content -LiteralPath $result
+            "===== $target =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $target)
+            if ($hits.Count -eq 0) {
+              "No generated-source match found." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 12) {
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = -1
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 500; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $start = $i
+                  break
+                }
+              }
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              if ($start -ge 0) {
+                $limit = [Math]::Min($source.Length - 1, $start + 260)
+                for ($i = $start; $i -le $limit; $i++) {
+                  if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
+                  $source[$i] | Add-Content -LiteralPath $result
+                }
+              } else {
+                foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+                $hit.Line | Add-Content -LiteralPath $result
+                foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+          $register = Join-Path $generated "recomp_register.cpp"
+          "===== Function registration near target =====" | Add-Content -LiteralPath $result
+          $registrationHits = @(Select-String -Path $register -Pattern "800ACB9C" -SimpleMatch)
+          foreach ($hit in $registrationHits) { $hit.Line | Add-Content -LiteralPath $result }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload black-screen guest-loop inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: black-screen-guest-loop
+          path: black-screen-guest-loop.txt
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload call-chain inspection
         uses: actions/upload-artifact@v4
         with:
