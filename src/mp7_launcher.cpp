@@ -25,20 +25,34 @@
 
 // ── config ───────────────────────────────────────────────────────────────────
 
-static char s_cfg[512];
-static char s_saved[512];
-static char s_log_folder[512];
-static char s_active_log_dir[512];
+static char s_cfg[1024];
+static char s_saved[4096];
+static char s_log_folder[1024];
+static char s_game_folder[1024];
+static char s_default_game_folder[1024];
+static char s_active_log_dir[1024];
+static bool s_game_folder_portable = true;
 
 static void cfg_init() {
     if (s_cfg[0]) return;
 #ifdef _WIN32
-    char exe[512]; GetModuleFileNameA(NULL, exe, sizeof exe);
-    char* p = strrchr(exe, '\\'); if (p) *p = 0;
-    snprintf(s_cfg, sizeof s_cfg, "%s\\cruise_navigator.cfg", exe);
+    char exe[1024] = {};
+    DWORD length = GetModuleFileNameA(NULL, exe, static_cast<DWORD>(sizeof(exe)));
+    if (length > 0 && length < sizeof(exe)) {
+        char* p = strrchr(exe, '\\');
+        if (p) *p = 0;
+        snprintf(s_cfg, sizeof(s_cfg), "%s\\cruise_navigator.cfg", exe);
+        snprintf(s_default_game_folder, sizeof(s_default_game_folder), "%s\\MP7", exe);
+    } else {
+        snprintf(s_cfg, sizeof(s_cfg), "cruise_navigator.cfg");
+        snprintf(s_default_game_folder, sizeof(s_default_game_folder), "MP7");
+    }
 #else
-    snprintf(s_cfg, sizeof s_cfg, "cruise_navigator.cfg");
+    snprintf(s_cfg, sizeof(s_cfg), "cruise_navigator.cfg");
+    snprintf(s_default_game_folder, sizeof(s_default_game_folder), "MP7");
 #endif
+    strncpy(s_game_folder, s_default_game_folder, sizeof(s_game_folder) - 1);
+    s_game_folder[sizeof(s_game_folder) - 1] = 0;
 }
 
 static void cfg_load() {
@@ -55,6 +69,18 @@ static void cfg_load() {
             strncpy(s_saved, line + 5, sizeof(s_saved) - 1);
         } else if (strncmp(line, "log_folder=", 11) == 0) {
             strncpy(s_log_folder, line + 11, sizeof(s_log_folder) - 1);
+            s_log_folder[sizeof(s_log_folder) - 1] = 0;
+        } else if (strncmp(line, "game_folder=", 12) == 0) {
+            const char* saved_folder = line + 12;
+            if (strcmp(saved_folder, "portable") == 0) {
+                s_game_folder_portable = true;
+                strncpy(s_game_folder, s_default_game_folder, sizeof(s_game_folder) - 1);
+                s_game_folder[sizeof(s_game_folder) - 1] = 0;
+            } else {
+                s_game_folder_portable = false;
+                strncpy(s_game_folder, saved_folder, sizeof(s_game_folder) - 1);
+                s_game_folder[sizeof(s_game_folder) - 1] = 0;
+            }
         } else if (!strchr(line, '=') && !s_saved[0]) {
             // Backward compatibility with the original one-line config.
             strncpy(s_saved, line, sizeof(s_saved) - 1);
@@ -69,6 +95,7 @@ static void cfg_save_config() {
     if (!f) return;
     fprintf(f, "disc=%s\n", s_saved);
     fprintf(f, "log_folder=%s\n", s_log_folder);
+    fprintf(f, "game_folder=%s\n", s_game_folder_portable ? "portable" : s_game_folder);
     fclose(f);
 }
 
@@ -174,7 +201,49 @@ static bool choose_log_folder(char* out, int out_len) {
     out[out_len - 1] = 0;
     return true;
 }
+static bool choose_game_folder(char* out, int out_len) {
+    if (!out || out_len < 2) return false;
+    out[0] = 0;
+
+    HRESULT com_result = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    bool must_uninitialize = SUCCEEDED(com_result);
+
+    BROWSEINFOA bi = {};
+    char display_name[MAX_PATH] = {};
+    bi.hwndOwner = GetActiveWindow();
+    bi.pszDisplayName = display_name;
+    bi.lpszTitle = "Choose where Cruise Navigator stores Mario Party 7 game data";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+
+    LPITEMIDLIST item = SHBrowseForFolderA(&bi);
+    bool ok = false;
+    if (item) {
+        ok = SHGetPathFromIDListA(item, out) != FALSE;
+        CoTaskMemFree(item);
+    }
+
+    if (must_uninitialize) CoUninitialize();
+    if (!ok || !out[0]) return false;
+    out[out_len - 1] = 0;
+    return true;
+}
 #endif
+
+bool launcher_get_game_data_root(char* out, int out_len) {
+    if (!out || out_len < 2) return false;
+    out[0] = 0;
+    cfg_load();
+#ifdef _WIN32
+    const int written = snprintf(out, static_cast<size_t>(out_len), "%s\\game_files", s_game_folder);
+#else
+    const int written = snprintf(out, static_cast<size_t>(out_len), "%s/game_files", s_game_folder);
+#endif
+    if (written < 0 || written >= out_len) {
+        out[0] = 0;
+        return false;
+    }
+    return true;
+}
 
 static bool apply_runtime_log_folder(const char* folder, char* error, size_t error_size) {
 #ifdef _WIN32
@@ -495,17 +564,19 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
     font_init(rend);
 
     // Button layout
-    const int BTN_W = 160, BTN_H = 42;
-    const int LY = 236;
-    Btn browse_btn = {W - 180, 118, BTN_W, BTN_H, false, false};
-    Btn launch_btn = {W - 180, 170, BTN_W, BTN_H, false, false};
+    const int BTN_W = 160, BTN_H = 34;
+    const int LY = 260;
+    Btn browse_btn = {W - 180, 112, BTN_W, BTN_H, false, false};
+    Btn launch_btn = {W - 180, 153, BTN_W, BTN_H, false, false};
+    Btn game_folder_btn = {W - 180, 201, BTN_W, BTN_H, false, false};
     Btn log_folder_btn = {W - 180, LY + 3, BTN_W, 28, false, false};
 
     bool running = true, result = false;
     float anim = 0.0f;
     Uint32 last_tick = SDL_GetTicks();
 
-    cn_log(0, "Cruise Navigator ready");
+    cn_log(0, "Cruise Navigator ready - portable mode");
+    cn_log(0, "Game data folder: %s", s_game_folder);
     if (iso_ok)  cn_log(0, "Last disc: %s", iso);
     else         cn_log(0, "Select your Mario Party 7 disc image to begin");
 
@@ -518,6 +589,7 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         SDL_GetMouseState(&mx, &my);
         browse_btn.hovered = btn_hit(browse_btn, mx, my);
         launch_btn.hovered = iso_ok && btn_hit(launch_btn, mx, my);
+        game_folder_btn.hovered = btn_hit(game_folder_btn, mx, my);
         log_folder_btn.hovered = btn_hit(log_folder_btn, mx, my);
 
         SDL_Event e;
@@ -541,6 +613,19 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
                         }
                     } else if (iso_ok && btn_hit(launch_btn, e.button.x, e.button.y)) {
                         result = true; running = false;
+                    } else if (btn_hit(game_folder_btn, e.button.x, e.button.y)) {
+#ifdef _WIN32
+                        char selected_folder[1024] = {};
+                        if (choose_game_folder(selected_folder, sizeof(selected_folder))) {
+                            strncpy(s_game_folder, selected_folder, sizeof(s_game_folder) - 1);
+                            s_game_folder[sizeof(s_game_folder) - 1] = 0;
+                            s_game_folder_portable = false;
+                            cfg_save_config();
+                            cn_log(0, "Game data folder changed to: %s", s_game_folder);
+                        }
+#else
+                        cn_log(1, "Game data folder selection is currently supported on Windows builds.");
+#endif
                     } else if (btn_hit(log_folder_btn, e.button.x, e.button.y)) {
 #ifdef _WIN32
                         char selected_folder[MAX_PATH] = {};
@@ -587,11 +672,12 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         // Title - large
         draw_str(rend, 72, 14, "Cruise Navigator", C_GOLD, 3);
         draw_str(rend, 72, 46, "Mario Party 7 Recompiled  |  GP7E01  |  v0.1-alpha", C_DIM, 1);
+        draw_str(rend, W - 112, 18, "PORTABLE", C_GREEN, 1);
 
         // ── ROM Panel ──
         SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
         SDL_SetRenderDrawColor(rend, 16, 32, 60, 210);
-        SDL_Rect rom_r = {12, 88, W-24, 136};
+        SDL_Rect rom_r = {12, 88, W-24, 160};
         SDL_RenderFillRect(rend, &rom_r);
         SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
         draw_rect(rend, 12, 88, W-24, 136, C_BORDER);
@@ -621,18 +707,38 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         }
         draw_str(rend, 32, 119, disp, iso_ok ? C_GREEN : C_DIM, 1);
 
-        // Status indicator
-        draw_dot(rend, 36, 162, 5, iso_ok ? C_GREEN : C_RED);
-        draw_str(rend, 46, 157, iso_ok
+        // Disc status and launch action
+        draw_dot(rend, 36, 165, 5, iso_ok ? C_GREEN : C_RED);
+        draw_str(rend, 46, 160, iso_ok
             ? "Ready  -  GP7E01 (Mario Party 7, USA)"
             : "Select a raw .iso or .gcm file",
             iso_ok ? C_GREEN : C_WARN, 1);
+
+        // The selected folder is the portable data root; game_files is created inside it.
+        draw_str(rend, 24, 189, "GAME DATA LOCATION", C_TEAL, 1);
+        draw_str(rend, 164, 189, "(game_files will be created inside)", C_DIM, 1);
+        SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(rend, 5, 12, 25, 180);
+        SDL_Rect game_folder_r = {24, 204, W - 24 - BTN_W - 32, 30};
+        SDL_RenderFillRect(rend, &game_folder_r);
+        draw_rect(rend, game_folder_r.x, game_folder_r.y, game_folder_r.w, game_folder_r.h, C_BORDER);
+        SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
+
+        char folder_disp[112] = {};
+        const size_t folder_len = strlen(s_game_folder);
+        if (folder_len > 92) {
+            snprintf(folder_disp, sizeof(folder_disp), "...%s", s_game_folder + folder_len - 89);
+        } else {
+            snprintf(folder_disp, sizeof(folder_disp), "%s", s_game_folder);
+        }
+        draw_str(rend, 32, 214, folder_disp, C_WHITE, 1);
 
         // Buttons
         draw_btn(rend, browse_btn, "Browse...", C_PANEL, C_WHITE, 2);
         Col lc = iso_ok ? C_GREEN : C_BORDER;
         Col lf = iso_ok ? C_DARK  : C_DIM;
         draw_btn(rend, launch_btn, iso_ok ? "Launch!" : "No disc", lc, lf, 2);
+        draw_btn(rend, game_folder_btn, "CHOOSE FOLDER", C_PANEL, C_WHITE, 1);
 
         // ── Log panel ──
         SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
@@ -678,7 +784,7 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         SDL_Rect bot_r = {0, H-36, W, 36};
         SDL_RenderFillRect(rend, &bot_r);
         SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
-        draw_str(rend, 16, H-26, "[B] Browse   [Enter] Launch   [Esc] Quit   [Log Output] Change Folder", C_DIM, 1);
+        draw_str(rend, 16, H-26, "[B] Browse Disc   [Enter] Launch   [Esc] Quit   [Game Data] Choose Folder", C_DIM, 1);
         // Version right-aligned
         const char* ver = "Cruise Navigator v0.1";
         draw_str(rend, W - str_w(ver, 1) - 16, H-26, ver, C_BORDER, 1);

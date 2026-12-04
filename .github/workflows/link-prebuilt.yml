@@ -8,6 +8,8 @@ on:
       - ".github/workflows/build.yml"
       - "src/mp7_main.cpp"
       - "src/mp7_launcher.cpp"
+      - "src/mp7_launcher.h"
+      - "src/mp7_disc.h"
       - "src/mp7_disc.cpp"
   workflow_dispatch:
 

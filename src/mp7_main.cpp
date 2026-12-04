@@ -43,19 +43,6 @@ void show_error(const char* title, const std::string& message) {
 #endif
 }
 
-std::filesystem::path game_data_root() {
-#ifdef _WIN32
-    char local_app_data[32768] = {};
-    const DWORD length = GetEnvironmentVariableA("LOCALAPPDATA", local_app_data,
-                                                  static_cast<DWORD>(sizeof(local_app_data)));
-    if (length > 0 && length < sizeof(local_app_data)) {
-        return std::filesystem::path(local_app_data) /
-               "TotallyJustRetro" / "CruiseNavigator" / "MP7" / "game_files";
-    }
-#endif
-    return std::filesystem::current_path() / "CruiseNavigatorData" / "MP7" / "game_files";
-}
-
 #ifdef _WIN32
 void host_retrace_hook() {
     // gcrecomp calls this from its VI-retrace scheduler hook. The guest game
@@ -102,7 +89,13 @@ int main(int argc, char** argv) {
         }
     }
 
-    const std::filesystem::path game_root = game_data_root();
+    char game_root_buffer[4096] = {};
+    if (!launcher_get_game_data_root(game_root_buffer, sizeof(game_root_buffer))) {
+        show_error("Cruise Navigator - Storage Location Error",
+                   "The selected game-data folder path is too long or could not be resolved.");
+        return 1;
+    }
+    const std::filesystem::path game_root(game_root_buffer);
 #ifdef _WIN32
     if (!mp7_disc_cache_is_current(disc_image, game_root)) {
         const std::string message =
