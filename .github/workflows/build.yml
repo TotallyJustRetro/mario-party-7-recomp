@@ -193,9 +193,17 @@ jobs:
             "-DCMAKE_C_USING_LINKER_MODE=TOOL" `
             "-DCMAKE_CXX_USING_LINKER_MODE=TOOL"
 
-      - name: Build native Windows executable
+      - name: Build gcrecomp runtime libraries
         shell: powershell
-        run: cmake --build build --target CruiseNavigator --parallel 4 --verbose
+        run: cmake --build build --target gcrecomp_runtime gcrecomp_gx gcrecomp_audio gcrecomp_input --parallel 2 --verbose
+
+      - name: Build generated MP7 game objects
+        shell: powershell
+        run: cmake --build build --target mp7_recompiled_game --parallel 2 --verbose
+
+      - name: Link Cruise Navigator executable
+        shell: powershell
+        run: cmake --build build --target CruiseNavigator --parallel 2 --verbose
 
       - name: Collect release files
         shell: powershell

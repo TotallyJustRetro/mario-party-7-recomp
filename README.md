@@ -39,7 +39,10 @@ cmake -S . -B build -G Ninja `
   -DCMAKE_CXX_USING_LINKER_LLD="C:\Program Files\LLVM\bin\lld-link.exe" `
   -DCMAKE_C_USING_LINKER_MODE=TOOL `
   -DCMAKE_CXX_USING_LINKER_MODE=TOOL
-cmake --build build --target CruiseNavigator --parallel 4
+# Build the runtime libraries first, then generated game objects, then the app.
+cmake --build build --target gcrecomp_runtime gcrecomp_gx gcrecomp_audio gcrecomp_input --parallel 2
+cmake --build build --target mp7_recompiled_game --parallel 2
+cmake --build build --target CruiseNavigator --parallel 2
 ```
 
 CMake fetches the pinned gcrecomp revision, uses the supplied prebuilt SDL2 package, selects LLVM's `lld-link` for the final Windows link, and invokes MSVC directly for C/C++ compilation while the sccache wrapper is temporarily disabled during CI isolation testing. The GitHub Actions workflow downloads the official SDL2 Visual C asset from the SDL project's GitHub release first, verifies its published byte size, retries transient network failures, and falls back to the official libsdl.org host. The build copies `SDL2.dll` beside `CruiseNavigator.exe`. The generated MP7 source is consumed from `mp7-gcrecomp-out`; it is not copied into the public repository.
