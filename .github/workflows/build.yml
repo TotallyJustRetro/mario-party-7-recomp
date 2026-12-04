@@ -3,104 +3,320 @@ name: Build
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
-jobs:
-  build-windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
+permissions:
+  contents: read
 
-      - name: Clone gcn-recomp
-        run: git clone https://github.com/ethannicholas/gcn-recomp.git gcn-recomp
+jobs:
+  disc-extractor-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Build and run the synthetic disc extraction test
+        shell: bash
+        run: |
+          g++ -std=c++20 -Wall -Wextra -Wpedantic \
+            -Isrc tests/mp7_disc_test.cpp src/mp7_disc.cpp \
+            -o mp7-disc-test
+          ./mp7-disc-test
+
+  source-check:
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    steps:
+      - name: Check private source access is configured
+        id: check
+        shell: bash
+        env:
+          SOURCE_TOKEN: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+        run: |
+          if [ -n "$SOURCE_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The Windows build is skipped until the private generated-source repository and MP7_RECOMP_SOURCE_TOKEN secret are configured. CI does not fetch a disc image or use Dropbox."
+          fi
+
+  compile-generated:
+    needs: source-check
+    if: needs.source-check.outputs.configured == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        # Diagnostic retry: isolate rel-5 instead of rerunning the eight successful groups.
+        group: [rel-5]
+    name: Compile generated ${{ matrix.group }}
+    steps:
+      - name: Check out public build project
+        uses: actions/checkout@v4
+
+      - name: Check out private generated MP7 source bundle
+        uses: actions/checkout@v4
+        with:
+          repository: TotallyJustRetro/mp7-recomp-private-sources
+          ref: main
+          token: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+          path: private-mp7-sources
+          persist-credentials: false
+
+      - name: Extract and validate private generated source files
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE "private-mp7-sources\mp7-gcrecomp-output.zip"
+          if (-not (Test-Path -LiteralPath $archive)) { throw "Missing private generated source archive: $archive" }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:GITHUB_WORKSPACE -Force
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          foreach ($name in @("recomp_0000.cpp", "recomp_register.cpp", "recomp_funcs.h", "recomp_common.h")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $generated $name))) { throw "Missing generated source: $name" }
+          }
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.12"
 
-      - name: Install Ninja
-        run: choco install ninja -y
-
-      - name: Download dtk
-        shell: bash
-        run: |
-          curl -sL -o gcn-recomp/tools/dtk.exe \
-            https://github.com/encounter/decomp-toolkit/releases/latest/download/dtk-windows-x86_64.exe
-
-      - name: Download game disc
-        shell: bash
-        env:
-          GAME_URL: ${{ secrets.GAME_ISO_URL }}
-        run: |
-          if [ -n "$GAME_URL" ]; then
-            echo "Downloading disc..."
-            if curl --fail --location --retry 2 --retry-delay 2 -o game_input.rvz "$GAME_URL" &&
-               [ -s game_input.rvz ] &&
-               gcn-recomp/tools/dtk.exe disc convert game_input.rvz game.iso; then
-              echo "HAVE_DISC=true" >> $GITHUB_ENV
-            else
-              echo "::warning::Disc download or RVZ conversion failed. Falling back to compile-only validation."
-              rm -f game_input.rvz game.iso
-              echo "HAVE_DISC=false" >> $GITHUB_ENV
-            fi
-          else
-            echo "No GAME_ISO_URL secret - building runtime and launcher compile checks"
-            echo "HAVE_DISC=false" >> $GITHUB_ENV
-          fi
-
-      - name: Configure
-        shell: bash
-        run: |
-          if [ "$HAVE_DISC" == "true" ]; then
-            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-              -DGCN_OPENXR=OFF \
-              -DGCN_TRACE_CALLS=ON \
-              -DGAME_ISO=game.iso
-          else
-            cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-              -DGCN_OPENXR=OFF \
-              -DGCN_TRACE_CALLS=ON
-          fi
-
-      - name: Build
-        shell: bash
-        run: |
-          if [ "$HAVE_DISC" == "true" ]; then
-            cmake --build build --target CruiseNavigator -j4
-          else
-            cmake --build build --target runtime_check -j4
-          fi
-
-      - name: Collect release files
-        if: env.HAVE_DISC == 'true'
+      - name: Create size-balanced source manifest
         shell: powershell
         run: |
-          New-Item -ItemType Directory -Force -Path dist
-          Copy-Item build\CruiseNavigator.exe dist\
+          python tools/partition_generated_sources.py --root "$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" --group "${{ matrix.group }}" --rel-groups 8 --output "$env:GITHUB_WORKSPACE\build-source-group.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # MinGW runtime DLLs
-          $dlls = @("libwinpthread-1.dll","libgcc_s_seh-1.dll","libstdc++-6.dll")
-          $paths = @("C:\mingw64\bin","C:\msys64\mingw64\bin","C:\msys64\usr\bin",
-                     "C:\ProgramData\chocolatey\lib\mingw\tools\install\mingw64\bin")
-          foreach ($dll in $dlls) {
-            foreach ($p in $paths) {
-              $f = Join-Path $p $dll
-              if (Test-Path $f) { Copy-Item $f dist\; Write-Host "Copied $dll"; break }
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Ninja
+        shell: powershell
+        run: choco install ninja --yes --no-progress
+
+      - name: Configure compile-only source group
+        shell: powershell
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" "-DMP7_BUILD_GROUP=${{ matrix.group }}" "-DMP7_GROUP_MANIFEST=$env:GITHUB_WORKSPACE\build-source-group.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile generated game objects with single-worker diagnostics
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stdout = Join-Path $env:RUNNER_TEMP "rel5-build.stdout.log"
+          $stderr = Join-Path $env:RUNNER_TEMP "rel5-build.stderr.log"
+          Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
+
+          Write-Host "Starting rel-5 with exactly one Ninja worker."
+          Write-Host "Compiler monitoring interval: 30 seconds."
+          $started = Get-Date
+          $lastCpuByPid = @{}
+          $lastCommandByPid = @{}
+          $lastStdoutLength = 0
+          $build = Start-Process -FilePath "cmake.exe" -ArgumentList "--build build --target mp7_recompiled_game --parallel 1 --verbose" -NoNewWindow -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+
+          while ($true) {
+            $build.Refresh()
+            if ($build.HasExited) { break }
+
+            $elapsed = [math]::Round(((Get-Date) - $started).TotalMinutes, 1)
+            Write-Host "HEARTBEAT elapsed=$elapsed min; build PID=$($build.Id); build still running."
+
+            $processes = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -in @("cl.exe", "ninja.exe", "cmake.exe") })
+            if ($processes.Count -eq 0) {
+              Write-Host "No cl.exe, ninja.exe, or cmake.exe process was visible in this sample."
             }
+            foreach ($process in $processes) {
+              $processId = [int]$process.ProcessId
+              $stats = Get-Process -Id $processId -ErrorAction SilentlyContinue
+              $cpuSeconds = 0.0
+              $memoryMiB = 0.0
+              $threadCount = 0
+              if ($stats) {
+                try { $cpuSeconds = [double]$stats.CPU } catch {}
+                $memoryMiB = [math]::Round($stats.WorkingSet64 / 1MB, 1)
+                $threadCount = $stats.Threads.Count
+              }
+              $delta = 0.0
+              if ($lastCpuByPid.ContainsKey($processId)) {
+                $delta = $cpuSeconds - [double]$lastCpuByPid[$processId]
+              }
+              $lastCpuByPid[$processId] = $cpuSeconds
+              $commandLine = [string]$process.CommandLine
+              $sourceName = "not-detected"
+              if ($commandLine -match '(?i)\s-c\s+"?([^"]+?\.cpp)"?(?:\s|$)') {
+                $sourceName = [System.IO.Path]::GetFileName($Matches[1])
+              }
+              Write-Host ("PROCESS name={0} pid={1} source={2} cpu_total={3:N1}s cpu_last_30s={4:N1}s memory={5:N1}MiB threads={6}" -f $process.Name, $processId, $sourceName, $cpuSeconds, $delta, $memoryMiB, $threadCount)
+              if ($process.Name -eq "cl.exe" -and $lastCommandByPid[$processId] -ne $commandLine) {
+                Write-Host ("COMPILER_COMMAND pid={0} {1}" -f $processId, $commandLine)
+                $lastCommandByPid[$processId] = $commandLine
+              }
+            }
+            $objectRoot = "build\CMakeFiles\mp7_recompiled_game.dir"
+            $objectCount = @(Get-ChildItem -Path $objectRoot -Filter "*.obj" -Recurse -ErrorAction SilentlyContinue).Count
+            Write-Host ("PROGRESS generated_objects={0}/66" -f $objectCount)
+
+            if (Test-Path -LiteralPath $stdout) {
+              $length = (Get-Item -LiteralPath $stdout).Length
+              if ($length -gt $lastStdoutLength) {
+                Write-Host "Latest compiler/build output:"
+                Get-Content -LiteralPath $stdout -Tail 8
+                $lastStdoutLength = $length
+              }
+            }
+            if (Test-Path -LiteralPath $stderr) {
+              $stderrLength = (Get-Item -LiteralPath $stderr).Length
+              if ($stderrLength -gt 0) {
+                Write-Host "Latest stderr output:"
+                Get-Content -LiteralPath $stderr -Tail 8
+              }
+            }
+            Start-Sleep -Seconds 30
           }
 
-          # SDL2
-          $sdl = Get-ChildItem -Path build -Filter SDL2.dll -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($sdl) { Copy-Item $sdl.FullName dist\ }
+          $build.Refresh()
+          Write-Host "Build process exited with code $($build.ExitCode)."
+          if (Test-Path -LiteralPath $stdout) { Get-Content -LiteralPath $stdout }
+          if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr }
+          if ($build.ExitCode -ne 0) { exit $build.ExitCode }
 
-          Write-Host "--- dist ---"
-          Get-ChildItem dist
-
-      - name: Upload release
-        if: env.HAVE_DISC == 'true'
+      - name: Upload generated object files
         uses: actions/upload-artifact@v4
         with:
-          name: CruiseNavigator-windows
+          name: game-objects-${{ matrix.group }}
+          path: build/CMakeFiles/mp7_recompiled_game.dir/**/*.obj
+          if-no-files-found: error
+          retention-days: 3
+
+  # This branch is a one-group diagnostic retry, so the full 517-object link is intentionally skipped.
+  link:
+    if: ${{ false }}
+    needs: compile-generated
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out public build project
+        uses: actions/checkout@v4
+
+      - name: Check out private generated MP7 source bundle
+        uses: actions/checkout@v4
+        with:
+          repository: TotallyJustRetro/mp7-recomp-private-sources
+          ref: main
+          token: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+          path: private-mp7-sources
+          persist-credentials: false
+
+      - name: Extract generated source files
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE "private-mp7-sources\mp7-gcrecomp-output.zip"
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:GITHUB_WORKSPACE -Force
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          if (-not (Test-Path -LiteralPath (Join-Path $generated "recomp_0000.cpp"))) { throw "Generated source bundle was not extracted correctly." }
+
+      - name: Download all generated object groups
+        uses: actions/download-artifact@v4
+        with:
+          path: prebuilt-game-objects
+
+      - name: Verify all generated object files
+        shell: powershell
+        run: |
+          $objects = @(Get-ChildItem -Path prebuilt-game-objects -Filter "*.obj" -Recurse)
+          if ($objects.Count -ne 517) { throw "Expected 517 generated object files, found $($objects.Count)." }
+          Write-Host "Collected $($objects.Count) generated game object files."
+
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install LLVM linker
+        shell: powershell
+        run: |
+          choco install llvm --yes --no-progress
+          $lld = Join-Path $env:ProgramFiles "LLVM\bin\lld-link.exe"
+          if (-not (Test-Path -LiteralPath $lld)) { throw "lld-link.exe was not installed." }
+          & $lld --version
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("LLVM_LINKER=$lld" + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
+
+      - name: Install Ninja
+        shell: powershell
+        run: choco install ninja --yes --no-progress
+
+      - name: Download prebuilt SDL2 for Visual C
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "SDL2-devel-2.32.10-VC.zip"
+          $extractRoot = Join-Path $env:RUNNER_TEMP "sdl2-devel"
+          New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+          $downloadUrls = @("https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-VC.zip", "https://www.libsdl.org/release/SDL2-devel-2.32.10-VC.zip")
+          $downloaded = $false
+          foreach ($downloadUrl in $downloadUrls) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              try {
+                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+                & curl.exe --fail --location --silent --show-error --retry 2 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 180 --output $archive $downloadUrl
+                if ($LASTEXITCODE -ne 0) { throw "curl exited with $LASTEXITCODE" }
+                if ((Get-Item -LiteralPath $archive).Length -ne 7172966) { throw "SDL2 archive size mismatch." }
+                $downloaded = $true
+                break
+              } catch {
+                Write-Warning "SDL2 download failed: $($_.Exception.Message)"
+                Remove-Item -LiteralPath $archive -Force -ErrorAction SilentlyContinue
+                if ($attempt -lt 3) { Start-Sleep -Seconds (2 * $attempt) }
+              }
+            }
+            if ($downloaded) { break }
+          }
+          if (-not $downloaded) { throw "Could not download official SDL2 package." }
+          Expand-Archive -LiteralPath $archive -DestinationPath $extractRoot -Force
+          $packageRoot = Join-Path $extractRoot "SDL2-2.32.10"
+          foreach ($item in @("cmake\sdl2-config.cmake", "include\SDL.h", "lib\x64\SDL2.lib", "lib\x64\SDL2main.lib", "lib\x64\SDL2.dll")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $packageRoot $item))) { throw "SDL2 package missing $item" }
+          }
+          [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("SDL2_DIR=" + (Join-Path $packageRoot "cmake") + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
+
+      - name: Configure final executable link
+        shell: powershell
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" "-DMP7_EXTERNAL_GAME_OBJECTS_DIR=$env:GITHUB_WORKSPACE\prebuilt-game-objects" "-DSDL2_DIR=$env:SDL2_DIR" -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_C_USING_LINKER_LLD=$env:LLVM_LINKER" "-DCMAKE_CXX_USING_LINKER_LLD=$env:LLVM_LINKER" -DCMAKE_C_USING_LINKER_MODE=TOOL -DCMAKE_CXX_USING_LINKER_MODE=TOOL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build gcrecomp runtime libraries
+        shell: powershell
+        run: |
+          cmake --build build --target gcrecomp_runtime gcrecomp_gx gcrecomp_audio gcrecomp_input --parallel 2 --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Link Cruise Navigator executable
+        shell: powershell
+        run: |
+          cmake --build build --target CruiseNavigator --parallel 2 --verbose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect release files
+        shell: powershell
+        run: |
+          $exe = Join-Path $env:GITHUB_WORKSPACE "build\CruiseNavigator.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "CruiseNavigator.exe was not produced." }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath $exe -Destination dist
+          $sdl = Join-Path $env:GITHUB_WORKSPACE "build\SDL2.dll"
+          if (-not (Test-Path -LiteralPath $sdl)) { throw "SDL2.dll was not produced." }
+          Copy-Item -LiteralPath $sdl -Destination dist
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: CruiseNavigator-parallel-groups-windows
           path: dist/
-          if-no-files-found: warn
+          if-no-files-found: error
