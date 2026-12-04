@@ -1132,7 +1132,6 @@ static bool prepare_disc_in_launcher(const char* disc_image,
         }
     });
 
-    bool last_close_request = false;
     while (true) {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -1140,7 +1139,6 @@ static bool prepare_disc_in_launcher(const char* disc_image,
                 (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE)) {
                 // Do not destroy the launcher while the background operation owns
                 // the preparation state. Finish the task and then return control.
-                last_close_request = true;
             }
         }
 
@@ -1243,7 +1241,6 @@ static bool prepare_disc_in_launcher(const char* disc_image,
         std::snprintf(error_out, static_cast<size_t>(error_out_size), "%s",
                       preparation_error.c_str());
     }
-    (void)last_close_request;
     return succeeded && launch_game;
 }
 
