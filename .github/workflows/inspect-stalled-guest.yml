@@ -69,15 +69,18 @@ jobs:
           $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
           $result = Join-Path $env:GITHUB_WORKSPACE "stalled-guest-callchain.txt"
           $patterns = @(
-            "void (fn|func)_800ba494\\(",
-            "void (fn|func)_800ba49c\\(",
-            "void (fn|func)_800ba4b4\\(",
-            "void fn_800ba638\\("
+            "void fn_800ba494(PPCContext* ctx, Memory* mem)",
+            "void func_800ba494(PPCContext* ctx, Memory* mem)",
+            "void fn_800ba49c(PPCContext* ctx, Memory* mem)",
+            "void func_800ba49c(PPCContext* ctx, Memory* mem)",
+            "void fn_800ba4b4(PPCContext* ctx, Memory* mem)",
+            "void func_800ba4b4(PPCContext* ctx, Memory* mem)",
+            "void fn_800ba638(PPCContext* ctx, Memory* mem)"
           )
           foreach ($pattern in $patterns) {
             "===== Pattern: $pattern =====" | Add-Content -LiteralPath $result
             $hits = @(Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp" |
-              Select-String -Pattern $pattern -Context 0,130)
+              Select-String -SimpleMatch -Pattern $pattern -Context 0,130)
             if ($hits.Count -eq 0) {
               "No match found." | Add-Content -LiteralPath $result
             }
