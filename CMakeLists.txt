@@ -114,16 +114,23 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
     set(MP7_GAME_OBJECTS ${MP7_PREBUILT_GAME_OBJECTS})
 else()
     add_library(mp7_recompiled_game OBJECT ${MP7_SELECTED_GAME_SOURCES})
-    target_include_directories(mp7_recompiled_game PRIVATE "${MP7_RECOMP_DIR}")
+    target_include_directories(mp7_recompiled_game PRIVATE
+        "${MP7_RECOMP_DIR}"
+        "${gcrecomp_SOURCE_DIR}/include")
 
     # This project uses ordinary C++20 translation units, not named C++ modules.
     set_property(TARGET mp7_recompiled_game PROPERTY CXX_SCAN_FOR_MODULES OFF)
 
-    target_link_libraries(mp7_recompiled_game PRIVATE
-        gcrecomp_runtime
-        gcrecomp_gx
-        gcrecomp_audio
-        gcrecomp_input)
+    # Compile-only matrix jobs need the public runtime headers but do not need
+    # to build/link the runtime libraries on every worker. The final executable
+    # link job builds and links those libraries once.
+    if(NOT MP7_BUILD_GROUP)
+        target_link_libraries(mp7_recompiled_game PRIVATE
+            gcrecomp_runtime
+            gcrecomp_gx
+            gcrecomp_audio
+            gcrecomp_input)
+    endif()
 
     if(MSVC)
         target_compile_options(mp7_recompiled_game PRIVATE /W0 /bigobj)
