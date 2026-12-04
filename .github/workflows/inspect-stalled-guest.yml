@@ -1,0 +1,71 @@
+name: Inspect Stalled Guest Function
+
+on:
+  pull_request:
+    branches: [test-parallel-cmake-source-groups]
+    paths:
+      - ".github/workflows/inspect-stalled-guest.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out build project
+        uses: actions/checkout@v4
+
+      - name: Check out private generated MP7 source bundle
+        uses: actions/checkout@v4
+        with:
+          repository: TotallyJustRetro/mp7-recomp-private-sources
+          ref: main
+          token: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+          path: private-mp7-sources
+          persist-credentials: false
+
+      - name: Extract generated source files
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE "private-mp7-sources\\mp7-gcrecomp-output.zip"
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:GITHUB_WORKSPACE -Force
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          if (-not (Test-Path -LiteralPath $generated)) { throw "Generated source directory is missing." }
+
+      - name: Inspect stalled function and call site
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $functionFile = Join-Path $generated "recomp_0016.cpp"
+          $callerFile = Join-Path $generated "recomp_0018.cpp"
+          if (-not (Test-Path -LiteralPath $functionFile)) { throw "recomp_0016.cpp is missing." }
+          if (-not (Test-Path -LiteralPath $callerFile)) { throw "recomp_0018.cpp is missing." }
+          $result = Join-Path $env:GITHUB_WORKSPACE "stalled-guest-function-inspection.txt"
+          "Target function: fn_800b4fd8 (guest address 0x800B4FD8)" | Set-Content -LiteralPath $result -Encoding utf8
+          "===== Function body (recomp_0016.cpp) =====" | Add-Content -LiteralPath $result
+          $functionHit = Select-String -Path $functionFile -Pattern "void fn_800b4fd8(PPCContext* ctx, Memory* mem)" -SimpleMatch -Context 0,240
+          if (-not $functionHit) { throw "Could not find fn_800b4fd8 function body." }
+          foreach ($line in $functionHit[0].Context.PreContext) { $line | Add-Content -LiteralPath $result }
+          $functionHit[0].Line | Add-Content -LiteralPath $result
+          foreach ($line in $functionHit[0].Context.PostContext) { $line | Add-Content -LiteralPath $result }
+          "" | Add-Content -LiteralPath $result
+          "===== Call site (recomp_0018.cpp, LR 0x800BA65C) =====" | Add-Content -LiteralPath $result
+          $callerHits = @(Select-String -Path $callerFile -Pattern "0x800BA65C" -SimpleMatch -Context 50,30)
+          foreach ($hit in $callerHits) {
+            foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+            $hit.Line | Add-Content -LiteralPath $result
+            foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+            "---" | Add-Content -LiteralPath $result
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload guest function inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: stalled-guest-function-inspection
+          path: stalled-guest-function-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
