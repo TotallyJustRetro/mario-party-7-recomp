@@ -134,6 +134,12 @@ else()
 
     if(MSVC)
         target_compile_options(mp7_recompiled_game PRIVATE /W0 /bigobj)
+        if(MP7_BUILD_GROUP STREQUAL "rel-5")
+            # Diagnostic speed experiment: bypass expensive optimization passes
+            # for this REL group while leaving all other groups in Release mode.
+            target_compile_options(mp7_recompiled_game PRIVATE /Od /Ob0)
+            message(STATUS "Speed experiment: compiling rel-5 with /Od /Ob0")
+        endif()
     else()
         target_compile_options(mp7_recompiled_game PRIVATE
             -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
