@@ -14,6 +14,12 @@ bool launcher_run(const char* default_path, char* selected_path, int selected_pa
 // mode this resolves beside CruiseNavigator.exe; custom locations are persisted.
 bool launcher_get_game_data_root(char* out, int out_len);
 
+// Prepare first-run game data while displaying a live progress window and log.
+bool launcher_prepare_disc_with_progress(const char* disc_image,
+                                         const char* game_root,
+                                         char* error_out,
+                                         int error_out_size);
+
 // Log a message (level: 0=info, 1=warn, 2=fatal).
 void cn_log(int level, const char* fmt, ...);
 void cn_log_fatal(const char* msg);
