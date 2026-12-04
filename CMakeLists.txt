@@ -77,6 +77,12 @@ add_library(mp7_recompiled_game OBJECT
     ${MP7_REL_SOURCES}
     "${MP7_RECOMP_DIR}/recomp_register.cpp")
 target_include_directories(mp7_recompiled_game PRIVATE "${MP7_RECOMP_DIR}")
+
+# This project uses ordinary C++20 translation units, not named C++ modules.
+# CMake 3.28+ otherwise scans every source under CMP0155=NEW, adding an
+# unnecessary module-dependency scan step for each generated file.
+set_property(TARGET mp7_recompiled_game PROPERTY CXX_SCAN_FOR_MODULES OFF)
+
 target_link_libraries(mp7_recompiled_game PRIVATE
     gcrecomp_runtime
     gcrecomp_gx
@@ -95,6 +101,9 @@ add_executable(CruiseNavigator WIN32
     src/mp7_disc.cpp
     src/mp7_launcher.cpp
     $<TARGET_OBJECTS:mp7_recompiled_game>)
+
+# The native launcher sources also do not use C++20 modules.
+set_property(TARGET CruiseNavigator PROPERTY CXX_SCAN_FOR_MODULES OFF)
 
 target_include_directories(CruiseNavigator PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
