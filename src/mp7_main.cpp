@@ -14,15 +14,20 @@
 
 #include "gcrecomp/runtime.h"
 #include "gcrecomp/gx/gx.h"
+#include "gcrecomp/hw/gc_hw.h"
 #include "gcrecomp/audio/audio.h"
 #include "gcrecomp/input/input.h"
 #include "mp7_disc.h"
 #include "mp7_launcher.h"
 
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <limits>
 #include <string>
+#include <vector>
 
 using namespace gcrecomp;
 
@@ -30,9 +35,180 @@ void register_recompiled_functions(gcrecomp::FuncTable& table);
 
 namespace {
 
-constexpr uint32_t kGameEntryPoint = 0x80003154u;
+constexpr uint32_t kExpectedGameEntryPoint = 0x80003154u;
 constexpr uint32_t kWindowWidth = 1280;
 constexpr uint32_t kWindowHeight = 720;
+constexpr size_t kDiscHeaderSize = 0x440;
+constexpr size_t kDolHeaderSize = 0x100;
+
+struct DiscBootInfo {
+    uint64_t image_size = 0;
+    uint32_t dol_offset = 0;
+    uint32_t fst_offset = 0;
+    uint32_t fst_size = 0;
+    uint32_t fst_max_size = 0;
+    char game_id[7] = {};
+};
+
+uint32_t read_be32(const uint8_t* bytes) {
+    return (uint32_t(bytes[0]) << 24) | (uint32_t(bytes[1]) << 16) |
+           (uint32_t(bytes[2]) << 8) | uint32_t(bytes[3]);
+}
+
+bool read_disc_boot_info(const char* image_path, DiscBootInfo& info, std::string& error) {
+    std::error_code ec;
+    info.image_size = std::filesystem::file_size(image_path, ec);
+    if (ec || info.image_size < kDiscHeaderSize) {
+        error = "Could not read the GameCube disc header.";
+        return false;
+    }
+
+    std::ifstream image(image_path, std::ios::binary);
+    std::array<uint8_t, kDiscHeaderSize> header{};
+    image.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()));
+    if (!image || static_cast<size_t>(image.gcount()) != header.size()) {
+        error = "The selected image ended while reading its disc header.";
+        return false;
+    }
+
+    std::memcpy(info.game_id, header.data(), 6);
+    info.game_id[6] = 0;
+    info.dol_offset = read_be32(header.data() + 0x420);
+    info.fst_offset = read_be32(header.data() + 0x424);
+    info.fst_size = read_be32(header.data() + 0x428);
+    info.fst_max_size = read_be32(header.data() + 0x42C);
+
+    if (info.dol_offset < kDiscHeaderSize ||
+        uint64_t(info.dol_offset) + kDolHeaderSize > info.image_size) {
+        error = "The disc header contains an invalid main DOL offset.";
+        return false;
+    }
+    if (info.fst_size < 12 || info.fst_offset > info.image_size ||
+        uint64_t(info.fst_offset) + info.fst_size > info.image_size) {
+        error = "The disc header contains an invalid FST range.";
+        return false;
+    }
+
+    // Some images leave the maximum-size field unset. In that case reserve
+    // enough room for the actual FST, rounded up by arena_hi_for_fst().
+    if (info.fst_max_size == 0) info.fst_max_size = info.fst_size;
+    if (info.fst_max_size < info.fst_size) {
+        error = "The disc's FST maximum size is smaller than its actual FST.";
+        return false;
+    }
+
+    cn_log(0, "[disc] Boot header: %s, DOL=0x%08X, FST=0x%08X (%u/%u bytes).",
+           info.game_id, info.dol_offset, info.fst_offset, info.fst_size, info.fst_max_size);
+    return true;
+}
+
+bool load_dol_into_guest_memory(const DiscBootInfo& disc, Memory& mem,
+                                uint32_t& entry_point, std::string& error) {
+    std::array<uint8_t, kDolHeaderSize> header{};
+    if (disc_read(disc.dol_offset, header.data(), header.size()) != header.size()) {
+        error = "Could not read the main DOL header from the selected disc.";
+        return false;
+    }
+
+    entry_point = read_be32(header.data() + 0xE0);
+    if (entry_point != kExpectedGameEntryPoint) {
+        char message[256];
+        std::snprintf(message, sizeof(message),
+                      "This build expects GP7E01 entry point 0x%08X, but the disc DOL reports 0x%08X.",
+                      kExpectedGameEntryPoint, entry_point);
+        error = message;
+        return false;
+    }
+
+    const uint32_t fst_base = arena_hi_for_fst(mem.ram_size, disc.fst_max_size);
+    const uint64_t ram_end = uint64_t(Memory::MAIN_RAM_BASE) + mem.ram_size;
+    if (fst_base < Memory::MAIN_RAM_BASE ||
+        uint64_t(fst_base) + disc.fst_max_size > ram_end) {
+        error = "The disc's FST reservation does not fit in emulated GameCube RAM.";
+        return false;
+    }
+
+    auto load_section = [&](const char* kind, uint32_t index,
+                            uint32_t file_offset, uint32_t address, uint32_t size) -> bool {
+        if (size == 0) return true;
+
+        const uint64_t file_position = uint64_t(disc.dol_offset) + file_offset;
+        const uint64_t guest_end = uint64_t(address) + size;
+        if (file_position > disc.image_size || size > disc.image_size - file_position ||
+            file_position > std::numeric_limits<uint32_t>::max()) {
+            error = "A DOL section points outside the selected disc image.";
+            return false;
+        }
+        if (address < Memory::MAIN_RAM_BASE || guest_end > fst_base) {
+            error = "A DOL section does not fit below the reserved FST area in GameCube RAM.";
+            return false;
+        }
+
+        std::vector<uint8_t> section(size);
+        if (disc_read(static_cast<uint32_t>(file_position), section.data(), section.size()) != section.size()) {
+            error = "Could not read a DOL section from the selected disc.";
+            return false;
+        }
+
+        std::memcpy(mem.translate(address), section.data(), section.size());
+        mem.mark_written(address, size);
+        cn_log(0, "[DOL] Loaded %s%u at 0x%08X (%u bytes).", kind, index, address, size);
+        return true;
+    };
+
+    for (uint32_t i = 0; i < 7; ++i) {
+        if (!load_section("text", i,
+                          read_be32(header.data() + i * 4),
+                          read_be32(header.data() + 0x48 + i * 4),
+                          read_be32(header.data() + 0x90 + i * 4))) return false;
+    }
+    for (uint32_t i = 0; i < 11; ++i) {
+        if (!load_section("data", i,
+                          read_be32(header.data() + 0x1C + i * 4),
+                          read_be32(header.data() + 0x64 + i * 4),
+                          read_be32(header.data() + 0xAC + i * 4))) return false;
+    }
+
+    const uint32_t bss_address = read_be32(header.data() + 0xD8);
+    const uint32_t bss_size = read_be32(header.data() + 0xDC);
+    if (bss_size != 0) {
+        const uint64_t bss_end = uint64_t(bss_address) + bss_size;
+        if (bss_address < Memory::MAIN_RAM_BASE || bss_end > fst_base) {
+            error = "The DOL BSS region does not fit below the reserved FST area in GameCube RAM.";
+            return false;
+        }
+        std::memset(mem.translate(bss_address), 0, bss_size);
+        mem.mark_written(bss_address, bss_size);
+        cn_log(0, "[DOL] Cleared BSS at 0x%08X (%u bytes).", bss_address, bss_size);
+    }
+
+    // mount_disc_image() places the FST at a fixed address. Re-read it from
+    // the ISO after loading the DOL, then put it at the address reserved by
+    // the disc header's FST maximum-size field.
+    std::vector<uint8_t> fst(disc.fst_size);
+    if (disc_read(disc.fst_offset, fst.data(), fst.size()) != fst.size()) {
+        error = "Could not reload the disc FST after loading the DOL.";
+        return false;
+    }
+    std::memcpy(mem.translate(fst_base), fst.data(), fst.size());
+    mem.mark_written(fst_base, disc.fst_size);
+    mem.write32(hw::OS_FST_ADDR, fst_base);
+    mem.write32(hw::OS_FST_MAX_LEN, disc.fst_size);
+
+    // The initial guest stack must sit below the reserved FST, not at the
+    // absolute end of RAM where the FST/apploader reservation lives.
+    const uint32_t arena_hi = mem.read32(hw::OS_ARENA_HI);
+    if (arena_hi <= Memory::MAIN_RAM_BASE + 0x1000) {
+        error = "The disc leaves too little room below the FST for the guest stack.";
+        return false;
+    }
+    g_ctx.r[1] = (arena_hi - 0x100) & ~0xFu;
+
+    cn_log(0, "[DOL] Entry point: 0x%08X.", entry_point);
+    cn_log(0, "[DOL] FST relocated to 0x%08X; guest stack r1=0x%08X.",
+           fst_base, g_ctx.r[1]);
+    return true;
+}
 
 void show_error(const char* title, const std::string& message) {
     cn_log_fatal(message.c_str());
@@ -117,9 +293,22 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    DiscBootInfo boot_info{};
+    std::string boot_info_error;
+    if (!read_disc_boot_info(disc_image, boot_info, boot_info_error)) {
+        show_error("Cruise Navigator - Disc Header Error", boot_info_error);
+        return 1;
+    }
+    if (std::strncmp(boot_info.game_id, "GP7E01", 6) != 0) {
+        show_error("Cruise Navigator - Disc Error",
+                   "This build currently supports the Mario Party 7 USA disc (GP7E01).");
+        return 1;
+    }
+
     GameConfig config{};
-    std::memcpy(config.game_id, "GP7E", 4);
-    std::memcpy(config.company_code, "01", 2);
+    std::memcpy(config.game_id, boot_info.game_id, 4);
+    std::memcpy(config.company_code, boot_info.game_id + 4, 2);
+    config.fst_max_size = boot_info.fst_max_size;
     init_low_memory(&g_mem, config);
 
     cn_log(0, "Mounting selected GP7E01 disc image.");
@@ -129,13 +318,23 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    std::string dol_error;
+    uint32_t dol_entry_point = 0;
+    if (!load_dol_into_guest_memory(boot_info, g_mem, dol_entry_point, dol_error)) {
+        show_error("Cruise Navigator - DOL Loading Error", dol_error);
+        runtime_shutdown();
+        return 1;
+    }
+
     set_game_root(game_root.string());
     register_os_functions();
     register_recompiled_functions(g_func_table);
 
-    // These are the small-data anchors from the GP7E01 DOL analysis.
+    // Small-data anchors from the GP7E01 DOL analysis.
     g_ctx.r[2] = 0x802F21E0u;   // SDA2
     g_ctx.r[13] = 0x802FA1E0u;  // SDA
+    cn_log(0, "[DOL] Initial registers: r1=0x%08X r2=0x%08X r13=0x%08X.",
+           g_ctx.r[1], g_ctx.r[2], g_ctx.r[13]);
 
     cn_log(0, "Initializing graphics backend (%ux%u).", kWindowWidth, kWindowHeight);
     gx::GXInit();
@@ -161,13 +360,13 @@ int main(int argc, char** argv) {
 #endif
 
     cn_log(0, "Graphics, audio, and input initialization complete.");
-    cn_log(0, "Disc and game data ready. Starting Mario Party 7 at 0x80003154.");
+    cn_log(0, "Disc and game data ready. Starting Mario Party 7 at 0x%08X.", dol_entry_point);
     std::printf("[*] Starting Mario Party 7 (GP7E01)...\n");
 
     // __start initializes the guest CPU state and enters the game's own main
     // loop. GXEnd presents each completed frame; the VI retrace hook above
     // continues servicing native input, audio, and window messages.
-    g_func_table.call(kGameEntryPoint, &g_ctx, &g_mem);
+    g_func_table.call(dol_entry_point, &g_ctx, &g_mem);
 
     cn_log(2, "The guest entry point returned unexpectedly; shutting down.");
 #ifdef _WIN32
