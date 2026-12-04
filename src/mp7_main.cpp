@@ -8,7 +8,8 @@
 #  include <windows.h>
 #endif
 
-// SDL supplies the WinMain shim for this WIN32 executable and maps main() to SDL_main().
+// The launcher defines WinMain itself, so keep this host entry point as plain main().
+#define SDL_MAIN_HANDLED
 #include <SDL.h>
 
 #include "gcrecomp/runtime.h"
