@@ -119,7 +119,7 @@ jobs:
               }
               "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
               if ($start -ge 0) {
-                $limit = [Math]::Min($source.Length - 1, $start + 260)
+                $limit = [Math]::Min($source.Length - 1, $start + 1500)
                 for ($i = $start; $i -le $limit; $i++) {
                   if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
                   $source[$i] | Add-Content -LiteralPath $result
@@ -131,6 +131,12 @@ jobs:
               }
               "---" | Add-Content -LiteralPath $result
             }
+          }
+          "" | Add-Content -LiteralPath $result
+          "===== Cross-references to fn_800acb9c =====" | Add-Content -LiteralPath $result
+          $references = @($files | Select-String -SimpleMatch -Pattern "fn_800acb9c")
+          foreach ($hit in $references | Select-Object -First 100) {
+            "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
           }
           $register = Join-Path $generated "recomp_register.cpp"
           "===== Function registration near target =====" | Add-Content -LiteralPath $result
