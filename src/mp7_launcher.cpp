@@ -128,14 +128,14 @@ static bool open_dialog(char* out, int len) {
     OPENFILENAMEA ofn = {0};
     char buf[MAX_PATH] = {0};
     ofn.lStructSize = sizeof ofn;
-    ofn.lpstrFilter = "GameCube Disc Image\0*.iso;*.ciso;*.rvz;*.gcm\0All Files\0*.*\0";
+    ofn.lpstrFilter = "GameCube Disc Image\0*.iso;*.gcm\0All Files\0*.*\0";
     ofn.lpstrFile   = buf; ofn.nMaxFile = MAX_PATH;
     ofn.lpstrTitle  = "Select Mario Party 7 Disc Image";
     ofn.Flags       = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
     if (!GetOpenFileNameA(&ofn)) return false;
     strncpy(out, buf, len-1); out[len-1] = 0; return true;
 #else
-    fprintf(stdout, "Disc image path (.iso/.ciso/.rvz): "); fflush(stdout);
+    fprintf(stdout, "Disc image path (.iso/.gcm): "); fflush(stdout);
     if (!fgets(out, len, stdin)) return false;
     size_t n = strlen(out);
     while (n && (out[n-1]=='\n'||out[n-1]=='\r')) out[--n] = 0;
@@ -625,7 +625,7 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         draw_dot(rend, 36, 162, 5, iso_ok ? C_GREEN : C_RED);
         draw_str(rend, 46, 157, iso_ok
             ? "Ready  -  GP7E01 (Mario Party 7, USA)"
-            : "Select a .iso  .ciso  .rvz  or  .gcm  file",
+            : "Select a raw .iso or .gcm file",
             iso_ok ? C_GREEN : C_WARN, 1);
 
         // Buttons
