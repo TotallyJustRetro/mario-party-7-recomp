@@ -77,6 +77,12 @@ jobs:
           }
           Write-Host "Validated private generated source bundle at $generated"
 
+      - name: Split oversized generated translation units at function boundaries
+        shell: powershell
+        run: |
+          python tools/split_generated_sources.py `
+            --root "$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" `
+            --max-source-bytes 6291456
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
         with:
