@@ -206,22 +206,68 @@ bool load_dol_into_guest_memory(const DiscBootInfo& disc, Memory& mem,
     const uint32_t bss_size = read_be32(header.data() + 0xDC);
     if (bss_size != 0) {
         const uint64_t bss_end = uint64_t(bss_address) + bss_size;
-        for (const auto& section : loaded_dol_ranges) {
-            if (uint64_t(bss_address) < section.end && bss_end > section.start) {
-                cn_log(2, "[memory audit] DOL BSS 0x%08X-0x%08llX overlaps %s "
-                          "0x%08X-0x%08llX; BSS clearing will overwrite that section.",
-                       bss_address, static_cast<unsigned long long>(bss_end),
-                       section.name.c_str(), section.start,
-                       static_cast<unsigned long long>(section.end));
-            }
-        }
         if (bss_address < Memory::MAIN_RAM_BASE || bss_end > fst_base) {
             error = "The DOL BSS region does not fit below the reserved FST area in GameCube RAM.";
             return false;
         }
-        std::memset(mem.translate(bss_address), 0, bss_size);
-        mem.mark_written(bss_address, bss_size);
-        cn_log(0, "[DOL] Cleared BSS at 0x%08X (%u bytes).", bss_address, bss_size);
+
+        // Some retail DOLs place initialized small-data sections (.sdata/.sdata2)
+        // inside the overall BSS address span. Preserve every loaded section and
+        // clear only the unoccupied BSS gaps; a whole-range memset destroys these
+        // initialized globals after they have just been loaded from the disc.
+        struct BssClearRange {
+            uint32_t start;
+            uint64_t end;
+        };
+        std::vector<BssClearRange> bss_clear_ranges;
+        bss_clear_ranges.push_back({bss_address, bss_end});
+
+        for (const auto& section : loaded_dol_ranges) {
+            if (uint64_t(bss_address) >= section.end || bss_end <= section.start) {
+                continue;
+            }
+
+            cn_log(0, "[memory audit] DOL BSS intersects loaded section %s 0x%08X-0x%08llX; preserving initialized bytes.",
+                   section.name.c_str(), section.start,
+                   static_cast<unsigned long long>(section.end));
+
+            std::vector<BssClearRange> remaining_ranges;
+            for (const auto& gap : bss_clear_ranges) {
+                const uint64_t overlap_start =
+                    gap.start > section.start ? gap.start : section.start;
+                const uint64_t overlap_end =
+                    gap.end < section.end ? gap.end : section.end;
+
+                if (overlap_start >= overlap_end) {
+                    remaining_ranges.push_back(gap);
+                    continue;
+                }
+
+                if (uint64_t(gap.start) < overlap_start) {
+                    remaining_ranges.push_back({gap.start, overlap_start});
+                }
+                if (overlap_end < gap.end) {
+                    remaining_ranges.push_back({
+                        static_cast<uint32_t>(overlap_end), gap.end
+                    });
+                }
+            }
+            bss_clear_ranges.swap(remaining_ranges);
+        }
+
+        uint32_t cleared_bss_bytes = 0;
+        for (const auto& gap : bss_clear_ranges) {
+            const uint32_t gap_size = static_cast<uint32_t>(gap.end - gap.start);
+            if (gap_size == 0) continue;
+            std::memset(mem.translate(gap.start), 0, gap_size);
+            mem.mark_written(gap.start, gap_size);
+            cleared_bss_bytes += gap_size;
+            cn_log(0, "[DOL] Cleared BSS gap at 0x%08X (%u bytes).",
+                   gap.start, gap_size);
+        }
+
+        cn_log(0, "[DOL] BSS initialization cleared %u unoccupied bytes out of %u.",
+               cleared_bss_bytes, bss_size);
     }
 
     // mount_disc_image() places the FST at a fixed address. Re-read it from

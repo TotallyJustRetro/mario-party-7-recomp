@@ -338,11 +338,15 @@ if(NOT _mp7_memory_source MATCHES "MP7_MEMORY_WRITE_AUDIT")
         ? "OS_CURRENT_THREAD" : "main-thread-reservation";
     std::fprintf(stderr,
                  "[MP7 memory audit] %s write addr=0x%08X size=%u old=0x%08X new=0x%08X "
-                 "guest_fn=0x%08X PC=0x%08X LR=0x%08X r1=0x%08X r3=0x%08X "
-                 "r4=0x%08X r13=0x%08X r30=0x%08X\n",
+                 "guest_fn=0x%08X PC=0x%08X LR=0x%08X CTR=0x%08X CR=0x%08X "
+                 "XER=0x%08X FPSCR=0x%08X",
                  target, addr, len, old_value, static_cast<uint32_t>(value),
-                 last_guest_function(), guest->pc, guest->lr, guest->r[1],
-                 guest->r[3], guest->r[4], guest->r[13], guest->r[30]);
+                 last_guest_function(), guest->pc, guest->lr, guest->ctr,
+                 guest->cr, guest->xer, guest->fpscr);
+    for (unsigned reg = 0; reg < 32; ++reg) {
+        std::fprintf(stderr, " r%u=0x%08X", reg, guest->r[reg]);
+    }
+    std::fputc('\n', stderr);
     std::fflush(stderr);]=])
     string(REPLACE "${_mp7_watch_needle}" "${_mp7_watch_replacement}"
         _mp7_memory_source "${_mp7_memory_source}")
