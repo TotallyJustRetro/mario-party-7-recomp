@@ -210,7 +210,10 @@ if(NOT _mp7_select_registry_source MATCHES "MP7_HLE_SELECT_THREAD_REGISTRY")
     // TCB/queue operations are OSCreateThread, OSResumeThread, and OSSleepThread.
     {"fn_800a5390", sched::os_create_thread},
     {"fn_800a5818", sched::os_resume_thread},
-    {"fn_800a5c10", sched::os_sleep_thread},]=])
+    {"fn_800a5c10", sched::os_sleep_thread},
+    // MP7 uses this SDK entry stub for OSWakeupThread; route it through the
+    // host scheduler so queued guest threads are made runnable as well.
+    {"fn_800a5cfc", sched::os_wakeup_thread},]=])
     string(REPLACE "${_mp7_select_registry_needle}" "${_mp7_select_registry_replacement}"
         _mp7_select_registry_source "${_mp7_select_registry_source}")
     file(WRITE "${_mp7_sched_registry}" "${_mp7_select_registry_source}")
