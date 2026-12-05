@@ -85,3 +85,90 @@ if(NOT _mp7_dvd_source MATCHES "MP7_DVD_ID_HLE_PATCH")
         _mp7_dvd_source "${_mp7_dvd_source}")
     file(WRITE "${_mp7_gcrecomp_dvd_source}" "${_mp7_dvd_source}")
 endif()
+
+
+# Instrument the host-side DVD path service and validate the first startup sound
+# file after loading the extraction map. This is diagnostic-only: it does not
+# change file resolution or guest return values.
+set(_mp7_os_funcs_source "${gcrecomp_SOURCE_DIR}/src/os/os_funcs.cpp")
+if(NOT EXISTS "${_mp7_os_funcs_source}")
+    message(FATAL_ERROR "Cannot add MP7 DVD path diagnostics: ${_mp7_os_funcs_source} is missing.")
+endif()
+file(READ "${_mp7_os_funcs_source}" _mp7_os_funcs)
+string(FIND "${_mp7_os_funcs}" "MP7_DVD_PATH_TRACE_CONVERT" _mp7_convert_trace_marker)
+if(_mp7_convert_trace_marker EQUAL -1)
+    set(_mp7_convert_old [=[
+static void dvd_convert_path_to_entrynum(PPCContext* ctx, Memory* mem) {
+    const std::string path = read_guest_path(mem, ctx->r[3]);
+    if (resolve_disc_path(g_game_root, path).empty()) {
+        ctx->r[3] = (uint32_t)-1;
+        return;
+    }
+    for (size_t i = 0; i < g_dvd_entries.size(); ++i) {
+        if (g_dvd_entries[i] == path) {
+            ctx->r[3] = (uint32_t)(i + 1);
+            return;
+        }
+    }
+    g_dvd_entries.push_back(path);
+    ctx->r[3] = (uint32_t)g_dvd_entries.size();
+}
+]=])
+    set(_mp7_convert_new [=[
+static void dvd_convert_path_to_entrynum(PPCContext* ctx, Memory* mem) {
+    // MP7_DVD_PATH_TRACE_CONVERT
+    const std::string path = read_guest_path(mem, ctx->r[3]);
+    const std::string resolved = resolve_disc_path(g_game_root, path);
+    std::printf("[MP7 DVD path trace] convert path='%s' root='%s' resolved='%s' map_entries=%zu\\n",
+                path.c_str(), g_game_root.c_str(), resolved.c_str(), g_path_map.size());
+    if (resolved.empty()) {
+        std::printf("[MP7 DVD path trace] convert result=-1\\n");
+        ctx->r[3] = (uint32_t)-1;
+        return;
+    }
+    for (size_t i = 0; i < g_dvd_entries.size(); ++i) {
+        if (g_dvd_entries[i] == path) {
+            ctx->r[3] = (uint32_t)(i + 1);
+            std::printf("[MP7 DVD path trace] convert result=%u\\n", ctx->r[3]);
+            return;
+        }
+    }
+    g_dvd_entries.push_back(path);
+    ctx->r[3] = (uint32_t)g_dvd_entries.size();
+    std::printf("[MP7 DVD path trace] convert result=%u\\n", ctx->r[3]);
+}
+]=])
+    string(FIND "${_mp7_os_funcs}" "${_mp7_convert_old}" _mp7_convert_old_pos)
+    if(_mp7_convert_old_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot add MP7 DVD path trace: dvd_convert_path_to_entrynum body was not found.")
+    endif()
+    string(REPLACE "${_mp7_convert_old}" "${_mp7_convert_new}" _mp7_os_funcs "${_mp7_os_funcs}")
+endif()
+
+string(FIND "${_mp7_os_funcs}" "MP7_DVD_PATH_TRACE_ROOT" _mp7_root_trace_marker)
+if(_mp7_root_trace_marker EQUAL -1)
+    set(_mp7_root_old [=[
+void set_game_root(const std::string& path) {
+    g_game_root = path;
+    load_path_map(path);
+}
+]=])
+    set(_mp7_root_new [=[
+void set_game_root(const std::string& path) {
+    g_game_root = path;
+    load_path_map(path);
+    // MP7_DVD_PATH_TRACE_ROOT
+    const std::string probe = resolve_disc_path(path, "/sound/MP7_SND.msm");
+    std::error_code probe_error;
+    const bool exists = !probe.empty() && std::filesystem::is_regular_file(probe, probe_error);
+    std::printf("[MP7 DVD path trace] root='%s' map_entries=%zu probe='/sound/MP7_SND.msm' resolved='%s' exists=%d\\n",
+                path.c_str(), g_path_map.size(), probe.c_str(), exists ? 1 : 0);
+}
+]=])
+    string(FIND "${_mp7_os_funcs}" "${_mp7_root_old}" _mp7_root_old_pos)
+    if(_mp7_root_old_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot add MP7 DVD root trace: set_game_root body was not found.")
+    endif()
+    string(REPLACE "${_mp7_root_old}" "${_mp7_root_new}" _mp7_os_funcs "${_mp7_os_funcs}")
+endif()
+file(WRITE "${_mp7_os_funcs_source}" "${_mp7_os_funcs}")
