@@ -35,6 +35,71 @@ jobs:
           $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
           if (-not (Test-Path -LiteralPath $generated)) { throw "Generated source directory is missing." }
 
+      - name: Inspect OS_CURRENT_THREAD overwrite callers
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "os-current-thread-writers.txt"
+          "Runtime memory-audit targets: LR 0x800A4D2C and LR 0x800B5500" | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($target in @(
+            @{ Name = "Initial current-thread pointer replacement"; Address = "0x800A4D2C" },
+            @{ Name = "Current-thread pointer clear/replacement"; Address = "0x800B5500" }
+          )) {
+            "" | Add-Content -LiteralPath $result
+            "===== $($target.Name): $($target.Address) =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $target.Address -Context 20,20)
+            if ($hits.Count -eq 0) {
+              "No literal return-address match in generated source." | Add-Content -LiteralPath $result
+              continue
+            }
+
+            foreach ($hit in $hits | Select-Object -First 30) {
+              $source = Get-Content -LiteralPath $hit.Path
+              $functionStart = -1
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 2500; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $functionStart = $i
+                  break
+                }
+              }
+
+              "" | Add-Content -LiteralPath $result
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              if ($functionStart -ge 0) {
+                ("Containing guest function: " + $source[$functionStart].Trim()) | Add-Content -LiteralPath $result
+              }
+              $from = [Math]::Max(0, $hit.LineNumber - 32)
+              $to = [Math]::Min($source.Length - 1, $hit.LineNumber + 36)
+              for ($i = $from; $i -le $to; $i++) {
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== References to current-thread low-memory address aliases =====" | Add-Content -LiteralPath $result
+          foreach ($needle in @("0x800000E4", "0x000000E4", "0xE4")) {
+            "----- $needle -----" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 3,3)
+            foreach ($hit in $hits | Select-Object -First 40) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No literal match." | Add-Content -LiteralPath $result }
+          }
+
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload OS_CURRENT_THREAD writer inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-current-thread-writer-inspection
+          path: os-current-thread-writers.txt
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Inspect interrupt context helpers and call sites
         shell: powershell
         run: |
