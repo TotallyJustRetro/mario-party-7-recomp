@@ -213,7 +213,9 @@ void execute_command(Memory* mem) {
         break;
 
     case 0xE0: // DVDLowRequestError (immediate-data result)
-        d.diimmbuf = (uint32_t(d.drive_state) << 24) | d.drive_error;
+        const uint32_t drive_state = is_disc_mounted() ? d.drive_state : 2u;
+        d.diimmbuf = (drive_state << 24) | d.drive_error;
+        d.drive_error = kDriveErrorNone;
         success = true;
         break;
 
@@ -332,8 +334,8 @@ uint32_t mp7_di_read(Memory* mem, uint32_t address, uint32_t size) {
     const uint32_t first_reg = address & ~3u;
     const uint32_t first_value = read_register(mem, first_reg);
     const uint32_t lane = address & 3u;
-    uint32_t value = first_value >> ((4u - lane - size) * 8u);
     if (lane + size <= 4) {
+        const uint32_t value = first_value >> ((4u - lane - size) * 8u);
         if (size == 1) return value & 0xFFu;
         if (size == 2) return value & 0xFFFFu;
         return value;
@@ -341,7 +343,7 @@ uint32_t mp7_di_read(Memory* mem, uint32_t address, uint32_t size) {
 
     // The DI register block is 32-bit aligned; retain defined behavior for an
     // unusual access that straddles adjacent register words.
-    value = 0;
+    uint32_t value = 0;
     for (uint32_t i = 0; i < size; ++i) {
         const uint32_t a = address + i;
         const uint32_t word = read_register(mem, a & ~3u);
