@@ -45,6 +45,7 @@ FetchContent_MakeAvailable(gcrecomp)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompDVD.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompDiagnostics.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompMP7Scheduler.cmake")
+# Register-level DI/DMA handling for MP7's native DVD driver.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompDI.cmake")
 
 # SDL2 remains the launcher's configuration UI dependency. The game renderer
