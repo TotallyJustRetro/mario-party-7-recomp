@@ -381,9 +381,11 @@ void mp7_di_write(Memory* mem, uint32_t address, uint32_t value, uint32_t size) 
     }
 }
 
-void mp7_di_poll(PPCContext* ctx, Memory* mem) {
-    static bool in_handler = false;
-    if (in_handler || !ctx || !mem || !sched::interrupts_enabled()) return;
+void mp7_di_poll(PPCContext*, Memory* mem) {
+    // The scheduler owns the currently running PPCContext. In particular,
+    // guest-created threads do not necessarily execute through the global
+    // g_ctx used by the main recompiled entry point.
+    if (!mem || !sched::interrupts_enabled()) return;
 
     update_pi_cause(mem);
     if (!di_interrupt_status(device())) return;
@@ -394,16 +396,10 @@ void mp7_di_poll(PPCContext* ctx, Memory* mem) {
     const uint32_t handler = g_interrupts.handlers[kOsIntrDi];
     if (!handler) return;
 
-    in_handler = true;
-    PPCContext saved = *ctx;
-    const bool was_enabled = sched::interrupts_exchange(false);
-    ctx->r[3] = kOsIntrDi;
-    ctx->r[4] = mem->read32(0x800000D4);
-    g_func_table.call(handler, ctx, mem);
-    *ctx = saved;
-    sched::interrupts_exchange(was_enabled);
+    // Reuse the scheduler's real interrupt entry: separate context, interrupt
+    // stack gap, masked interrupts, and no thread switch until the handler exits.
+    sched::dispatch_interrupt(kOsIntrDi, handler, mem);
     update_pi_cause(mem);
-    in_handler = false;
 }
 
 } // namespace gcrecomp
