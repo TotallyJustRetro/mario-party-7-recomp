@@ -134,8 +134,15 @@ bool load_dol_into_guest_memory(const DiscBootInfo& disc, Memory& mem,
         return false;
     }
 
-    auto load_section = [&](const char* kind, uint32_t index,
-                            uint32_t file_offset, uint32_t address, uint32_t size) -> bool {
+    // MP7_DOL_MEMORY_MAP_AUDIT: retain the actual DOL layout for overlap checks.
+    struct LoadedDolRange {
+        std::string name;
+        uint32_t start;
+        uint64_t end;
+    };
+    std::vector<LoadedDolRange> loaded_dol_ranges;
+
+    auto load_section = [&](const char* kind, uint32_t index,                            uint32_t file_offset, uint32_t address, uint32_t size) -> bool {
         if (size == 0) return true;
 
         const uint64_t file_position = uint64_t(disc.dol_offset) + file_offset;
@@ -148,6 +155,15 @@ bool load_dol_into_guest_memory(const DiscBootInfo& disc, Memory& mem,
                    kind, index, address, static_cast<unsigned long long>(guest_end),
                    kReservedMainThreadAddress,
                    kReservedMainThreadAddress + kReservedMainThreadSize);
+        }
+        for (const auto& previous : loaded_dol_ranges) {
+            if (uint64_t(address) < previous.end && guest_end > previous.start) {
+                cn_log(2, "[memory audit] DOL section overlap: %s%u 0x%08X-0x%08llX "
+                          "intersects %s 0x%08X-0x%08llX.",
+                       kind, index, address, static_cast<unsigned long long>(guest_end),
+                       previous.name.c_str(), previous.start,
+                       static_cast<unsigned long long>(previous.end));
+            }
         }
         if (file_position > disc.image_size || size > disc.image_size - file_position ||
             file_position > std::numeric_limits<uint32_t>::max()) {
@@ -167,6 +183,7 @@ bool load_dol_into_guest_memory(const DiscBootInfo& disc, Memory& mem,
 
         std::memcpy(mem.translate(address), section.data(), section.size());
         mem.mark_written(address, size);
+        loaded_dol_ranges.push_back({std::string(kind) + std::to_string(index), address, guest_end});
         cn_log(0, "[DOL] Loaded %s%u at 0x%08X (%u bytes).", kind, index, address, size);
         return true;
     };
@@ -188,6 +205,15 @@ bool load_dol_into_guest_memory(const DiscBootInfo& disc, Memory& mem,
     const uint32_t bss_size = read_be32(header.data() + 0xDC);
     if (bss_size != 0) {
         const uint64_t bss_end = uint64_t(bss_address) + bss_size;
+        for (const auto& section : loaded_dol_ranges) {
+            if (uint64_t(bss_address) < section.end && bss_end > section.start) {
+                cn_log(2, "[memory audit] DOL BSS 0x%08X-0x%08llX overlaps %s "
+                          "0x%08X-0x%08llX; BSS clearing will overwrite that section.",
+                       bss_address, static_cast<unsigned long long>(bss_end),
+                       section.name.c_str(), section.start,
+                       static_cast<unsigned long long>(section.end));
+            }
+        }
         if (bss_address < Memory::MAIN_RAM_BASE || bss_end > fst_base) {
             error = "The DOL BSS region does not fit below the reserved FST area in GameCube RAM.";
             return false;
