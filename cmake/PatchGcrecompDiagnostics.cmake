@@ -230,7 +230,7 @@ if(NOT _mp7_threads_source MATCHES "MP7_SCHEDULER_THREAD_AUDIT")
     set(_mp7_main_replacement [=[
     // MP7_SCHEDULER_THREAD_AUDIT: capture the low-memory current-thread pointer.
     const uint32_t mp7_initial_thread_addr = mem->read32(hw::OS_CURRENT_THREAD);
-    std::fprintf(stderr, "[MP7 scheduler] init_main OS_CURRENT_THREAD=0x%08X\\n", mp7_initial_thread_addr);
+    std::fprintf(stderr, "[MP7 scheduler] init_main OS_CURRENT_THREAD=0x%08X\n", mp7_initial_thread_addr);
     std::fflush(stderr);
     t->addr = mp7_initial_thread_addr;]=])
     string(REPLACE "${_mp7_main_needle}" "${_mp7_main_replacement}"
@@ -250,7 +250,7 @@ void switch_to(GThread* next) {
     // MP7_SCHEDULER_THREAD_AUDIT: log thread identity before changing the current thread.
     static unsigned mp7_switch_audit_count = 0;
     if (mp7_switch_audit_count++ < 64) {
-        std::fprintf(stderr, "[MP7 scheduler] switch old=0x%08X new=0x%08X lowmem=0x%08X\\n",
+        std::fprintf(stderr, "[MP7 scheduler] switch old=0x%08X new=0x%08X lowmem=0x%08X\n",
                      s.cur ? s.cur->addr : 0, next ? next->addr : 0,
                      s.mem ? s.mem->read32(hw::OS_CURRENT_THREAD) : 0);
         std::fflush(stderr);
@@ -271,7 +271,7 @@ void switch_to(GThread* next) {
     // MP7_SCHEDULER_THREAD_AUDIT: show the exact thread pointer passed as VI handler r4.
     static unsigned mp7_interrupt_audit_count = 0;
     if (handler && mp7_interrupt_audit_count++ < 64) {
-        std::fprintf(stderr, "[MP7 scheduler] interrupt handler=0x%08X cur=0x%08X lowmem=0x%08X r3=0x%08X r4=0x%08X sp=0x%08X lr=0x%08X\\n",
+        std::fprintf(stderr, "[MP7 scheduler] interrupt handler=0x%08X cur=0x%08X lowmem=0x%08X r3=0x%08X r4=0x%08X sp=0x%08X lr=0x%08X\n",
                      handler, self ? self->addr : 0, mem ? mem->read32(hw::OS_CURRENT_THREAD) : 0,
                      r3, r4, c.r[1], c.lr);
         std::fflush(stderr);
@@ -293,7 +293,7 @@ void switch_to(GThread* next) {
     // MP7_SCHEDULER_THREAD_AUDIT: catch invalid guest thread structures at creation.
     static unsigned mp7_create_audit_count = 0;
     if (mp7_create_audit_count++ < 64) {
-        std::fprintf(stderr, "[MP7 scheduler] OSCreateThread thread=0x%08X func=0x%08X stack=0x%08X size=0x%08X priority=%d\\n",
+        std::fprintf(stderr, "[MP7 scheduler] OSCreateThread thread=0x%08X func=0x%08X stack=0x%08X size=0x%08X priority=%d\n",
                      addr, ctx->r[4], stack, size, prio);
         std::fflush(stderr);
     }]=])
@@ -334,13 +334,12 @@ if(NOT _mp7_memory_source MATCHES "MP7_MEMORY_WRITE_AUDIT")
     }
     const PPCContext* guest = last_guest_context();
     if (!guest) guest = &g_ctx;
-    const uint32_t masked_addr = addr & kPhysMask;
-    const char* target = (masked_addr >= 0x000000E4u && masked_addr < 0x000000E8u)
+    const char* target = (lo < 0x000000E8u && hi > 0x000000E4u)
         ? "OS_CURRENT_THREAD" : "main-thread-reservation";
     std::fprintf(stderr,
                  "[MP7 memory audit] %s write addr=0x%08X size=%u old=0x%08X new=0x%08X "
                  "guest_fn=0x%08X PC=0x%08X LR=0x%08X r1=0x%08X r3=0x%08X "
-                 "r4=0x%08X r13=0x%08X r30=0x%08X\\n",
+                 "r4=0x%08X r13=0x%08X r30=0x%08X\n",
                  target, addr, len, old_value, static_cast<uint32_t>(value),
                  last_guest_function(), guest->pc, guest->lr, guest->r[1],
                  guest->r[3], guest->r[4], guest->r[13], guest->r[30]);
