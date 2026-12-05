@@ -22,6 +22,7 @@ def instrument(
     source_path: Path,
     function_name: str,
     log_cstr_reg: int | None = None,
+    log_indirect: bool = False,
 ) -> int:
     source = source_path.read_text(encoding="utf-8")
     marker = f"MP7_CALL_TRACE_BEGIN_{function_name}"
@@ -67,6 +68,42 @@ def instrument(
         cursor = match.end()
     pieces.append(body[cursor:])
     patched_body = "".join(pieces)
+
+    # Indirect calls use a callback target loaded from guest memory. Trace the
+    # exact target and whether control returns from it without changing PPC state.
+    if log_indirect:
+        indirect_pattern = re.compile(
+            r"(?m)^(?P<indent>[ \\t]*)\\{ uint32_t (?P<target>[A-Za-z_]\\w*) = ctx->lr; "
+            r"ctx->lr = (?P<lr>0x[0-9A-Fa-f]+u); "
+            r"CALL_INDIRECT\\((?P=target), ctx, mem\\); \\} // blrl[ \\t]*$"
+        )
+        indirect_matches = list(indirect_pattern.finditer(patched_body))
+        if not indirect_matches:
+            raise RuntimeError(
+                f"No generated indirect-call site found to trace in {function_name}"
+            )
+        for match in reversed(indirect_matches):
+            indent = match.group("indent")
+            target = match.group("target")
+            return_lr = match.group("lr")
+            replacement = (
+                f"{indent}{{ uint32_t {target} = ctx->lr;\\n"
+                f'{indent}    std::fprintf(stderr, "[MP7 indirect trace] {function_name} '
+                f'before target=%08X return_lr={return_lr} r1=%08X r3=%08X r4=%08X r5=%08X r6=%08X\\\\n", '
+                f"{target}, ctx->r[1], ctx->r[3], ctx->r[4], ctx->r[5], ctx->r[6]);\\n"
+                f"{indent}    std::fflush(stderr);\\n"
+                f"{indent}    ctx->lr = {return_lr}; CALL_INDIRECT({target}, ctx, mem);\\n"
+                f'{indent}    std::fprintf(stderr, "[MP7 indirect trace] {function_name} '
+                f'after target=%08X r1=%08X r3=%08X r4=%08X r5=%08X r6=%08X\\\\n", '
+                f"{target}, ctx->r[1], ctx->r[3], ctx->r[4], ctx->r[5], ctx->r[6]);\\n"
+                f"{indent}    std::fflush(stderr);\\n"
+                f"{indent}}} // blrl"
+            )
+            patched_body = (
+                patched_body[:match.start()]
+                + replacement
+                + patched_body[match.end():]
+            )
 
     entry_lines = [
         f"    // {marker}",
@@ -121,12 +158,22 @@ def main() -> None:
     parser.add_argument("--source-dir", type=Path)
     parser.add_argument("--function", required=True)
     parser.add_argument("--log-cstr-reg", type=int)
+    parser.add_argument(
+        "--log-indirect",
+        action="store_true",
+        help="trace generated CALL_INDIRECT targets and returns",
+    )
     args = parser.parse_args()
 
     if args.source is None and args.source_dir is None:
         parser.error("one of --source or --source-dir is required")
     source_path = args.source or locate_source(args.source_dir, args.function)
-    count = instrument(source_path, args.function, args.log_cstr_reg)
+    count = instrument(
+        source_path,
+        args.function,
+        args.log_cstr_reg,
+        args.log_indirect,
+    )
     print(f"Instrumented {count} direct calls in {args.function}: {source_path}")
     print(f"SOURCE_PATH={source_path}")
 
