@@ -142,7 +142,8 @@ bool load_dol_into_guest_memory(const DiscBootInfo& disc, Memory& mem,
     };
     std::vector<LoadedDolRange> loaded_dol_ranges;
 
-    auto load_section = [&](const char* kind, uint32_t index,                            uint32_t file_offset, uint32_t address, uint32_t size) -> bool {
+    auto load_section = [&](const char* kind, uint32_t index,
+                            uint32_t file_offset, uint32_t address, uint32_t size) -> bool {
         if (size == 0) return true;
 
         const uint64_t file_position = uint64_t(disc.dol_offset) + file_offset;
