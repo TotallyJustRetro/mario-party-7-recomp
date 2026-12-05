@@ -155,6 +155,7 @@ if(_mp7_root_trace_marker EQUAL -1)
 void set_game_root(const std::string& path) {
     g_game_root = path;
     load_path_map(path);
+    printf("[OS] Game root set to: %s\\n", path.c_str());
 }
 ]=])
     set(_mp7_root_new [=[
