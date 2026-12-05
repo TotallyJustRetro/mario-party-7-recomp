@@ -28,7 +28,7 @@ def instrument(source_path: Path, function_name: str) -> int:
     body = source[body_start:body_end]
 
     call_pattern = re.compile(
-        r"(?m)^(?P<indent>\s*)ctx->lr = (?P<lr>0x[0-9A-Fa-f]+u); "
+        r"(?m)^(?P<indent>[ \t]*)ctx->lr = (?P<lr>0x[0-9A-Fa-f]+u); "
         r"(?P<callee>[A-Za-z_]\w*)\(ctx, mem\); // bl\s*$"
     )
     matches = list(call_pattern.finditer(body))
