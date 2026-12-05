@@ -21,7 +21,7 @@ if(NOT _mp7_memory MATCHES "MP7_DI_RUNTIME_PATCH")
 
     string(REPLACE
         "        dsp_poll(&g_ctx, self);"
-        "        dsp_poll(&g_ctx, self);\n        mp7_di_poll(&g_ctx, self);"
+        "        dsp_poll(&g_ctx, self);\n        mp7_di_poll(nullptr, self);"
         _mp7_memory "${_mp7_memory}")
 
     string(REPLACE
@@ -91,9 +91,39 @@ if(NOT _mp7_os_funcs MATCHES "MP7_DI_INTERRUPT_PATCH")
         _mp7_os_funcs "${_mp7_os_funcs}")
     string(REPLACE
         "    dsp_poll(ctx, mem);"
-        "    dsp_poll(ctx, mem);\n    mp7_di_poll(ctx, mem);"
+        "    dsp_poll(ctx, mem);\n    mp7_di_poll(nullptr, mem);"
         _mp7_os_funcs "${_mp7_os_funcs}")
     file(WRITE "${_mp7_os_funcs_source}" "${_mp7_os_funcs}")
+endif()
+
+
+# DI interrupts must enter through the guest scheduler. Its interrupt path
+# supplies the interrupted thread's real context/stack and prevents thread
+# switches while the handler is executing.
+set(_mp7_threads_header_source "${gcrecomp_SOURCE_DIR}/include/gcrecomp/threads.h")
+file(READ "${_mp7_threads_header_source}" _mp7_threads_header)
+if(NOT _mp7_threads_header MATCHES "MP7_DI_SCHEDULER_INTERRUPT_API")
+    string(REPLACE
+        "bool interrupts_enabled();"
+        "bool interrupts_enabled();\\n// MP7_DI_SCHEDULER_INTERRUPT_API\\nbool dispatch_interrupt(uint32_t interrupt_id, uint32_t handler, Memory* mem);"
+        _mp7_threads_header "${_mp7_threads_header}")
+    if(NOT _mp7_threads_header MATCHES "MP7_DI_SCHEDULER_INTERRUPT_API")
+        message(FATAL_ERROR "Could not expose the gcrecomp scheduler interrupt entry for MP7 DI.")
+    endif()
+    file(WRITE "${_mp7_threads_header_source}" "${_mp7_threads_header}")
+endif()
+
+set(_mp7_threads_source "${gcrecomp_SOURCE_DIR}/src/os/threads.cpp")
+file(READ "${_mp7_threads_source}" _mp7_threads)
+if(NOT _mp7_threads MATCHES "MP7_DI_SCHEDULER_INTERRUPT_IMPL")
+    string(REPLACE
+        "bool interrupts_enabled() { return t_int_enabled; }"
+        "bool interrupts_enabled() { return t_int_enabled; }\\n\\nbool dispatch_interrupt(uint32_t interrupt_id, uint32_t handler, Memory* mem) {\\n    if (!mem || !handler || !t_int_enabled || !t_guest || !t_guest->ctx) return false;\\n    PPCContext* interrupted_ctx = t_guest->ctx;\\n    Op op(interrupted_ctx, mem);\\n    State& s = S();\\n    if (s.irq_depth || !t_int_enabled || !s.cur || s.cur != t_guest) return false;\\n    run_interrupt(op.lk, handler, interrupt_id, s.cur->addr, [] {}, [](PPCContext*) {});\\n    return true;\\n} // MP7_DI_SCHEDULER_INTERRUPT_IMPL"
+        _mp7_threads "${_mp7_threads}")
+    if(NOT _mp7_threads MATCHES "MP7_DI_SCHEDULER_INTERRUPT_IMPL")
+        message(FATAL_ERROR "Could not patch the gcrecomp scheduler interrupt entry for MP7 DI.")
+    endif()
+    file(WRITE "${_mp7_threads_source}" "${_mp7_threads}")
 endif()
 
 message(STATUS "MP7 GameCube DI device attached to gcrecomp runtime")
