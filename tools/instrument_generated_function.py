@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Instrument direct generated calls inside one recompiled guest function."""
+"""Instrument direct calls and optional guest C-string input in generated PPC code."""
 
 from __future__ import annotations
 
@@ -8,7 +8,21 @@ import re
 from pathlib import Path
 
 
-def instrument(source_path: Path, function_name: str) -> int:
+def locate_source(source_dir: Path, function_name: str) -> Path:
+    signature = f"void {function_name}(PPCContext* ctx, Memory* mem) {{"
+    matches = [p for p in source_dir.glob("recomp_*.cpp") if signature in p.read_text(encoding="utf-8")]
+    if len(matches) != 1:
+        raise RuntimeError(
+            f"Expected exactly one generated source for {function_name}, found {len(matches)}"
+        )
+    return matches[0]
+
+
+def instrument(
+    source_path: Path,
+    function_name: str,
+    log_cstr_reg: int | None = None,
+) -> int:
     source = source_path.read_text(encoding="utf-8")
     marker = f"MP7_CALL_TRACE_BEGIN_{function_name}"
     if marker in source:
@@ -19,24 +33,20 @@ def instrument(source_path: Path, function_name: str) -> int:
     if start < 0:
         raise RuntimeError(f"Function definition not found: {function_name}")
 
-    # Generated functions end immediately before the next address-comment banner.
     end_match = re.search(r"\n}\s*\n\s*// ---- (?:fn|func)_", source[start + len(signature):])
     if not end_match:
         raise RuntimeError(f"Could not locate end of function: {function_name}")
-    body_start = start
     body_end = start + len(signature) + end_match.start() + 2
-    body = source[body_start:body_end]
+    body = source[start:body_end]
 
     call_pattern = re.compile(
         r"(?m)^(?P<indent>[ \t]*)ctx->lr = (?P<lr>0x[0-9A-Fa-f]+u); "
-        r"(?P<callee>[A-Za-z_]\w*)\(ctx, mem\); // bl\s*$"
+        r"(?P<callee>[A-Za-z_]\w*)\(ctx, mem\); // bl[ \t]*$"
     )
     matches = list(call_pattern.finditer(body))
-    if not matches:
-        raise RuntimeError(f"No direct calls found in {function_name}")
-
     pieces: list[str] = []
     cursor = 0
+
     for match in matches:
         pieces.append(body[cursor:match.start()])
         indent = match.group("indent")
@@ -57,25 +67,45 @@ def instrument(source_path: Path, function_name: str) -> int:
         cursor = match.end()
     pieces.append(body[cursor:])
     patched_body = "".join(pieces)
-    patched_body = patched_body.replace(
-        signature,
-        signature
-        + f'\n    // {marker}\n'
-        + f'    std::fprintf(stderr, "[MP7 resource trace] entered {function_name} '
-          'r3=%08X r4=%08X\\n", ctx->r[3], ctx->r[4]);\n'
-        + '    std::fflush(stderr);',
-        1,
-    )
+
+    entry_lines = [
+        f"    // {marker}",
+        f'    std::fprintf(stderr, "[MP7 parser trace] entered {function_name} '
+        'r1=%08X r3=%08X r4=%08X r5=%08X r6=%08X\\\\n", '
+        'ctx->r[1], ctx->r[3], ctx->r[4], ctx->r[5], ctx->r[6]);',
+        "    std::fflush(stderr);",
+    ]
+    if log_cstr_reg is not None:
+        entry_lines.extend([
+            f'    std::fprintf(stderr, "[MP7 parser trace] arg{log_cstr_reg} bytes=");',
+            f"    for (uint32_t _mp7_i = 0; _mp7_i < 128; ++_mp7_i) {{",
+            f"        const uint32_t _mp7_byte = MEM_READ8(ctx->r[{log_cstr_reg}] + _mp7_i);",
+            '        std::fprintf(stderr, "%02X", static_cast<unsigned>(_mp7_byte));',
+            "        if (_mp7_byte == 0) break;",
+            "    }",
+            '    std::fprintf(stderr, "\\\\n");',
+            "    std::fflush(stderr);",
+        ])
+    entry = "\n".join(entry_lines) + "\n"
+    patched_body = patched_body.replace(signature, signature + "\n" + entry, 1)
+
+    # Log each normal generated return, preserving its original register result.
+    return_pattern = re.compile(r"(?m)^(?P<indent>[ \t]*)return;[ \t]*$")
+    return_matches = list(return_pattern.finditer(patched_body))
+    for return_index, match in reversed(list(enumerate(return_matches, start=1))):
+        indent = match.group("indent")
+        log = (
+            f'{indent}std::fprintf(stderr, "[MP7 parser trace] {function_name} '
+            f'return#{return_index} r3=%08X\\\\n", ctx->r[3]);\n'
+            f'{indent}std::fflush(stderr);\n'
+        )
+        patched_body = patched_body[:match.start()] + log + patched_body[match.start():]
+
     if "#include <cstdio>" not in source:
         include_match = re.search(r"(?m)^#include .+$", source)
         if not include_match:
             raise RuntimeError("No include directive found for adding <cstdio>")
-        source = (
-            source[:include_match.start()]
-            + "#include <cstdio>\n"
-            + source[include_match.start():]
-        )
-        # The include shifts offsets only before the function; recompute.
+        source = source[:include_match.start()] + "#include <cstdio>\n" + source[include_match.start():]
         start = source.find(signature)
         end_match = re.search(r"\n}\s*\n\s*// ---- (?:fn|func)_", source[start + len(signature):])
         body_end = start + len(signature) + end_match.start() + 2
@@ -87,11 +117,18 @@ def instrument(source_path: Path, function_name: str) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--source", required=True, type=Path)
+    parser.add_argument("--source", type=Path)
+    parser.add_argument("--source-dir", type=Path)
     parser.add_argument("--function", required=True)
+    parser.add_argument("--log-cstr-reg", type=int)
     args = parser.parse_args()
-    count = instrument(args.source, args.function)
-    print(f"Instrumented {count} direct calls in {args.function}: {args.source}")
+
+    if args.source is None and args.source_dir is None:
+        parser.error("one of --source or --source-dir is required")
+    source_path = args.source or locate_source(args.source_dir, args.function)
+    count = instrument(source_path, args.function, args.log_cstr_reg)
+    print(f"Instrumented {count} direct calls in {args.function}: {source_path}")
+    print(f"SOURCE_PATH={source_path}")
 
 
 if __name__ == "__main__":
