@@ -179,27 +179,29 @@ if(NOT _mp7_func_source MATCHES "MP7_VI_CALLBACK_R30_AUDIT")
 
     // MP7_VI_CALLBACK_R30_AUDIT: inspect nonvolatile r30 and the callback's
     // saved GPR slot after it returns.
-    const bool mp7_watch_vi_callback = (gc_addr == 0x8007234Cu || gc_addr == 0x80005F18u);
+    const bool mp7_watch_vi_callback = (gc_addr == 0x8007234Cu || gc_addr == 0x80005F18u || gc_addr == 0x800B13CCu || gc_addr == 0x800B1540u || gc_addr == 0x800B16B4u);
     struct MP7ViCallbackAudit {
         bool watch;
         uint32_t target;
+        uint32_t caller_lr;
         uint32_t entry_r30;
         uint32_t entry_sp;
         Memory* memory;
         PPCContext* context;
         ~MP7ViCallbackAudit() {
             if (!watch) return;
+            const bool has_r30_stack_save = (target == 0x80005F18u);
             const uint32_t save_slot_addr = entry_sp - 8u;
-            const uint32_t save_slot_value = memory ? memory->read32(save_slot_addr) : 0;
+            const uint32_t save_slot_value = (has_r30_stack_save && memory) ? memory->read32(save_slot_addr) : 0;
             std::fprintf(stderr,
-                         "[MP7 callback audit] target=0x%08X entry_r30=0x%08X exit_r30=0x%08X "
-                         "entry_sp=0x%08X exit_sp=0x%08X save_slot=0x%08X\\n",
-                         target, entry_r30, context->r[30], entry_sp,
+                         "[MP7 callback audit] target=0x%08X caller_lr=0x%08X entry_r30=0x%08X exit_r30=0x%08X "
+                         "entry_sp=0x%08X exit_sp=0x%08X saved_r30=0x%08X\\n",
+                         target, caller_lr, entry_r30, context->r[30], entry_sp,
                          context->r[1], save_slot_value);
             std::fflush(stderr);
         }
     } mp7_vi_callback_audit{
-        mp7_watch_vi_callback, gc_addr, ctx->r[30], ctx->r[1], mem, ctx
+        mp7_watch_vi_callback, gc_addr, ctx->lr, ctx->r[30], ctx->r[1], mem, ctx
     };
 ]=])
     string(REPLACE "${_mp7_audit_needle}" "${_mp7_audit_replacement}"
