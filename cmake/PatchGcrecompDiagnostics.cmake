@@ -316,7 +316,18 @@ if(NOT _mp7_memory_source MATCHES "MP7_MEMORY_WRITE_AUDIT")
     // MP7_MEMORY_WRITE_AUDIT: report only writes to watched low-memory structures.
     uint32_t old_value = 0;
     uint32_t old_off = 0;
-    if (ram_offset(*this, addr, old_off)) {
+    bool old_is_ram = false;
+    if (addr >= MAIN_RAM_BASE && addr < ram_end) {
+        old_off = addr - MAIN_RAM_BASE;
+        old_is_ram = true;
+    } else if (addr >= UNCACHED_BASE && addr - UNCACHED_BASE < ram_size) {
+        old_off = addr - UNCACHED_BASE;
+        old_is_ram = true;
+    } else if (addr < ram_size) {
+        old_off = addr;
+        old_is_ram = true;
+    }
+    if (old_is_ram) {
         for (uint32_t i = 0; i < len && i < 4 && uint64_t(old_off) + i < ram_size; ++i) {
             old_value = (old_value << 8) | ram[old_off + i];
         }
