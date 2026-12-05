@@ -43,6 +43,7 @@ if(MP7_STARTUP_TRACE)
             _mp7_startup_trace_source "${_mp7_startup_trace_source}")
     endif()
 
+    if(NOT _mp7_startup_trace_source MATCHES "MP7_STARTUP_TRACE_CALLS")
     macro(mp7_startup_trace_after _needle _checkpoint)
         string(FIND "${_mp7_startup_trace_source}" "${_needle}" _mp7_call_pos)
         if(_mp7_call_pos EQUAL -1)
@@ -91,6 +92,10 @@ if(MP7_STARTUP_TRACE)
         [=[    ctx->lr = 0x8000AED0u; fn_80058bc4(ctx, mem); // bl
     std::fprintf(stderr, "[MP7 startup trace] fn_8000AD94 reached return path\\n");
     std::fflush(stderr);]=])
+    set(_mp7_startup_trace_marker [=[    // MP7_STARTUP_TRACE_CALLS]=])
+    string(REPLACE [=[    std::fflush(stderr);]=] [=[    std::fflush(stderr);
+    // MP7_STARTUP_TRACE_CALLS]=] _mp7_startup_trace_source "${_mp7_startup_trace_source}")
+    endif()
 
     file(WRITE "${_mp7_startup_trace_file}" "${_mp7_startup_trace_source}")
     set(MP7_STARTUP_TRACE_SOURCE "${_mp7_startup_trace_file}")
