@@ -66,12 +66,12 @@ def instrument(source_path: Path, function_name: str) -> int:
         + '    std::fflush(stderr);',
         1,
     )
-    closing = patched_body.rfind("\\n}")
+    closing = patched_body.rfind("\n}")
     if closing < 0:
         raise RuntimeError(f"Could not find closing brace for {function_name}")
     patched_body = (
         patched_body[:closing]
-        + f'\\n    std::fprintf(stderr, "[MP7 resource trace] returned {function_name} '
+        + f'\n    std::fprintf(stderr, "[MP7 resource trace] returned {function_name} '
           'r3=%08X\\n", ctx->r[3]);\\n'
         + '    std::fflush(stderr);'
         + patched_body[closing:]
