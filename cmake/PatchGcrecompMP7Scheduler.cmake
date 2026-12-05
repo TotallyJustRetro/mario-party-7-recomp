@@ -204,8 +204,13 @@ if(NOT _mp7_select_registry_source MATCHES "MP7_HLE_SELECT_THREAD_REGISTRY")
     endif()
     set(_mp7_select_registry_replacement [=[
     {"__OSReschedule", sched::os_reschedule},
-    // MP7_HLE_SELECT_THREAD_REGISTRY: the generated SelectThread trampoline looks up this name.
-    {"SelectThread", sched::os_select_thread},]=])
+    // MP7_HLE_SELECT_THREAD_REGISTRY: route SDK thread primitives through the host scheduler.
+    {"SelectThread", sched::os_select_thread},
+    // The DOL's SDK exports these as anonymous fn_* symbols, but their call ABI and
+    // TCB/queue operations are OSCreateThread, OSResumeThread, and OSSleepThread.
+    {"fn_800a5390", sched::os_create_thread},
+    {"fn_800a5818", sched::os_resume_thread},
+    {"fn_800a5c10", sched::os_sleep_thread},]=])
     string(REPLACE "${_mp7_select_registry_needle}" "${_mp7_select_registry_replacement}"
         _mp7_select_registry_source "${_mp7_select_registry_source}")
     file(WRITE "${_mp7_sched_registry}" "${_mp7_select_registry_source}")
