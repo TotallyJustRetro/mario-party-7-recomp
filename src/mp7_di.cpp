@@ -148,9 +148,12 @@ bool transfer_disc_bytes(Memory* mem, uint32_t disc_offset, uint32_t length) {
         return false;
     }
 
-    // DI DMA addresses are physical addresses. Memory::write8 handles the
-    // physical/cached/uncached aliases and updates the runtime's write stamps.
-    for (uint32_t i = 0; i < length; ++i) mem->write8(device().dimar + i, bytes[i]);
+    // DIMAR is a physical address. Use the cached MEM1 alias so Memory::write8
+    // takes its normal tracked-RAM path and advances the runtime's page stamps.
+    const uint64_t physical_end = uint64_t(device().dimar) + length;
+    if (physical_end > mem->ram_size) return false;
+    const uint32_t cached_destination = Memory::MAIN_RAM_BASE + device().dimar;
+    for (uint32_t i = 0; i < length; ++i) mem->write8(cached_destination + i, bytes[i]);
     return true;
 }
 
