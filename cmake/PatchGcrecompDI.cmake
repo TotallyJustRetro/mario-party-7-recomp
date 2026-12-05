@@ -118,7 +118,7 @@ file(READ "${_mp7_threads_source}" _mp7_threads)
 if(NOT _mp7_threads MATCHES "MP7_DI_SCHEDULER_INTERRUPT_IMPL")
     string(REPLACE
         "bool interrupts_enabled() { return t_int_enabled; }"
-        "bool interrupts_enabled() { return t_int_enabled; }\n\nbool dispatch_interrupt(uint32_t interrupt_id, uint32_t handler, Memory* mem) {\n    if (!mem || !handler || !t_int_enabled || !t_guest || !t_guest->ctx) return false;\n    PPCContext* interrupted_ctx = t_guest->ctx;\n    Op op(interrupted_ctx, mem);\n    State& s = S();\n    if (s.irq_depth || !t_int_enabled || !s.cur || s.cur != t_guest) return false;\n    run_interrupt(op.lk, handler, interrupt_id, s.cur->addr, [] {}, [](PPCContext*) {});\n    return true;\n} // MP7_DI_SCHEDULER_INTERRUPT_IMPL"
+        "bool interrupts_enabled() { return t_int_enabled; }\n\nbool dispatch_interrupt(uint32_t interrupt_id, uint32_t handler, Memory* mem) {\n    if (!mem || !handler || !t_int_enabled || t_busy || !t_guest || !t_guest->ctx) return false;\n    PPCContext* interrupted_ctx = t_guest->ctx;\n    Op op(interrupted_ctx, mem);\n    State& s = S();\n    if (s.irq_depth || !t_int_enabled || !s.cur || s.cur != t_guest) return false;\n    run_interrupt(op.lk, handler, interrupt_id, s.cur->addr, [] {}, [](PPCContext*) {});\n    return true;\n} // MP7_DI_SCHEDULER_INTERRUPT_IMPL"
         _mp7_threads "${_mp7_threads}")
     if(NOT _mp7_threads MATCHES "MP7_DI_SCHEDULER_INTERRUPT_IMPL")
         message(FATAL_ERROR "Could not patch the gcrecomp scheduler interrupt entry for MP7 DI.")
