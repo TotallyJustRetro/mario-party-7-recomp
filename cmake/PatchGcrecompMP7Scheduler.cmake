@@ -80,3 +80,72 @@ if(NOT _mp7_sched_registry_source MATCHES "MP7_HLE_OS_RESCHEDULE_REGISTRY")
         _mp7_sched_registry_source "${_mp7_sched_registry_source}")
     file(WRITE "${_mp7_sched_registry}" "${_mp7_sched_registry_source}")
 endif()
+
+
+# The generated SelectThread function has its own lookup_os_func("SelectThread")
+# trampoline. Registering this symbol is the effective interception point:
+# direct generated calls still enter the trampoline, which dispatches here
+# before executing the SDK's guest OSContext save/restore code.
+file(READ "${_mp7_sched_header}" _mp7_select_header_source)
+if(NOT _mp7_select_header_source MATCHES "MP7_HLE_SELECT_THREAD_DECL")
+    set(_mp7_select_decl_needle "void os_reschedule(PPCContext*, Memory*);")
+    string(FIND "${_mp7_select_header_source}" "${_mp7_select_decl_needle}" _mp7_select_decl_pos)
+    if(_mp7_select_decl_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install MP7 SelectThread HLE: os_reschedule declaration not found.")
+    endif()
+    set(_mp7_select_decl_replacement [=[
+void os_reschedule(PPCContext*, Memory*);
+// MP7_HLE_SELECT_THREAD_DECL: replace the SDK SelectThread context-switch routine.
+void os_select_thread(PPCContext*, Memory*);]=])
+    string(REPLACE "${_mp7_select_decl_needle}" "${_mp7_select_decl_replacement}"
+        _mp7_select_header_source "${_mp7_select_header_source}")
+    file(WRITE "${_mp7_sched_header}" "${_mp7_select_header_source}")
+endif()
+
+file(READ "${_mp7_sched_impl}" _mp7_select_impl_source)
+if(NOT _mp7_select_impl_source MATCHES "MP7_HLE_SELECT_THREAD_IMPL")
+    set(_mp7_select_impl_needle "void os_reschedule(PPCContext* ctx, Memory* mem) {")
+    string(FIND "${_mp7_select_impl_source}" "${_mp7_select_impl_needle}" _mp7_select_impl_pos)
+    if(_mp7_select_impl_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install MP7 SelectThread HLE: os_reschedule implementation not found.")
+    endif()
+    set(_mp7_select_impl_replacement [=[
+void os_select_thread(PPCContext* ctx, Memory* mem) {
+    // MP7_HLE_SELECT_THREAD_IMPL: route SDK selection through the host scheduler.
+    static std::atomic<unsigned> audit_count{0};
+    Op op(ctx, mem);
+    State& s = S();
+    const bool yield = ctx->r[3] != 0;
+    if (yield && s.cur) s.cur->seq = s.next_seq++;
+    if (audit_count.fetch_add(1, std::memory_order_relaxed) < 64) {
+        std::fprintf(stderr,
+                     "[MP7 scheduler HLE] SelectThread yield=%u current=0x%08X "
+                     "threads=%zu r1=0x%08X r13=0x%08X lr=0x%08X\n",
+                     yield ? 1u : 0u, s.cur ? s.cur->addr : 0, s.threads.size(),
+                     ctx->r[1], ctx->r[13], ctx->lr);
+        std::fflush(stderr);
+    }
+    reschedule(op.lk);
+}
+
+void os_reschedule(PPCContext* ctx, Memory* mem) {]=])
+    string(REPLACE "${_mp7_select_impl_needle}" "${_mp7_select_impl_replacement}"
+        _mp7_select_impl_source "${_mp7_select_impl_source}")
+    file(WRITE "${_mp7_sched_impl}" "${_mp7_select_impl_source}")
+endif()
+
+file(READ "${_mp7_sched_registry}" _mp7_select_registry_source)
+if(NOT _mp7_select_registry_source MATCHES "MP7_HLE_SELECT_THREAD_REGISTRY")
+    set(_mp7_select_registry_needle "    {\\\"__OSReschedule\\\", sched::os_reschedule},")
+    string(FIND "${_mp7_select_registry_source}" "${_mp7_select_registry_needle}" _mp7_select_registry_pos)
+    if(_mp7_select_registry_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install MP7 SelectThread HLE: __OSReschedule registry entry not found.")
+    endif()
+    set(_mp7_select_registry_replacement [=[
+    {"__OSReschedule", sched::os_reschedule},
+    // MP7_HLE_SELECT_THREAD_REGISTRY: the generated SelectThread trampoline looks up this name.
+    {"SelectThread", sched::os_select_thread},]=])
+    string(REPLACE "${_mp7_select_registry_needle}" "${_mp7_select_registry_replacement}"
+        _mp7_select_registry_source "${_mp7_select_registry_source}")
+    file(WRITE "${_mp7_sched_registry}" "${_mp7_select_registry_source}")
+endif()
