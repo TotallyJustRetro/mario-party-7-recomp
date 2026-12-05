@@ -239,7 +239,7 @@ jobs:
           $result = Join-Path $env:GITHUB_WORKSPACE "interrupt-context-helper-inspection.txt"
           "VI handler: fn_800acb9c; final OSSetCurrentContext call returns at 0x800ACDFC" | Set-Content -LiteralPath $result -Encoding utf8
 
-          foreach ($name in @("fn_800a5cfc", "func_800a5cfc", "fn_800f4c5c", "func_800f4c5c", "fn_800f4c38", "func_800f4c38", "fn_800c89e0", "func_800c89e0")) {
+          foreach ($name in @("fn_800a5cfc", "func_800a5cfc", "fn_800f4c5c", "func_800f4c5c", "fn_800f4c38", "func_800f4c38", "fn_800c89e0", "func_800c89e0", "OSSetCurrentContext", "OSClearContext")) {
             "" | Add-Content -LiteralPath $result
             "===== Function $name =====" | Add-Content -LiteralPath $result
             $pattern = "void " + $name + "(PPCContext* ctx, Memory* mem)"
