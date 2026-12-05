@@ -43,6 +43,7 @@ FetchContent_Declare(gcrecomp
     GIT_TAG 4da822cee8bfb590723823cba312ceb418346308)
 FetchContent_MakeAvailable(gcrecomp)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompDVD.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompDiagnostics.cmake")
 
 # SDL2 remains the launcher's configuration UI dependency. The game renderer
 # is gcrecomp_gp, which uses SDL3 and is enabled only for the final link build.
