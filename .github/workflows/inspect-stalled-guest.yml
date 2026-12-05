@@ -1,0 +1,1171 @@
+name: Inspect Stalled Guest Function
+
+on:
+  pull_request:
+    branches: [test-parallel-cmake-source-groups]
+    paths:
+      - ".github/workflows/inspect-stalled-guest.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out build project
+        uses: actions/checkout@v4
+
+      - name: Check out private generated MP7 source bundle
+        uses: actions/checkout@v4
+        with:
+          repository: TotallyJustRetro/mp7-recomp-private-sources
+          ref: main
+          token: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+          path: private-mp7-sources
+          persist-credentials: false
+
+      - name: Extract generated source files
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE "private-mp7-sources\\mp7-gcrecomp-output.zip"
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:GITHUB_WORKSPACE -Force
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          if (-not (Test-Path -LiteralPath $generated)) { throw "Generated source directory is missing." }
+
+      - name: Inspect OS_CURRENT_THREAD overwrite callers
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "os-current-thread-writers.txt"
+          "Runtime memory-audit targets: LR 0x800A4D2C and LR 0x800B5500" | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($target in @(
+            @{ Name = "Initial current-thread pointer replacement"; Address = "0x800A4D2C" },
+            @{ Name = "Current-thread pointer clear/replacement"; Address = "0x800B5500" }
+          )) {
+            "" | Add-Content -LiteralPath $result
+            "===== $($target.Name): $($target.Address) =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $target.Address -Context 20,20)
+            if ($hits.Count -eq 0) {
+              "No literal return-address match in generated source." | Add-Content -LiteralPath $result
+              continue
+            }
+
+            foreach ($hit in $hits | Select-Object -First 30) {
+              $source = Get-Content -LiteralPath $hit.Path
+              $functionStart = -1
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 2500; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $functionStart = $i
+                  break
+                }
+              }
+
+              "" | Add-Content -LiteralPath $result
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              if ($functionStart -ge 0) {
+                ("Containing guest function: " + $source[$functionStart].Trim()) | Add-Content -LiteralPath $result
+              }
+              $from = [Math]::Max(0, $hit.LineNumber - 32)
+              $to = [Math]::Min($source.Length - 1, $hit.LineNumber + 36)
+              for ($i = $from; $i -le $to; $i++) {
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== References to current-thread low-memory address aliases =====" | Add-Content -LiteralPath $result
+          foreach ($needle in @("0x800000E4", "0x000000E4", "0xE4")) {
+            "----- $needle -----" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 3,3)
+            foreach ($hit in $hits | Select-Object -First 40) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No literal match." | Add-Content -LiteralPath $result }
+          }
+
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload OS_CURRENT_THREAD writer inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-current-thread-writer-inspection
+          path: os-current-thread-writers.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Inspect OSLoadContext and thread-context restore chain
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "context-restore-inspection.txt"
+          "Inspecting context restore and the invalid r1/r13 state seen at 0x800ACE10" | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($name in @("OSLoadContext", "fn_800a4f44", "func_800A5108", "fn_80072374", "fn_800ace10", "fn_800ace18", "__OSReschedule", "OSCreateThread")) {
+            "" | Add-Content -LiteralPath $result
+            "===== Function $name =====" | Add-Content -LiteralPath $result
+            $pattern = "void " + $name + "(PPCContext* ctx, Memory* mem)"
+            $hits = @($files | Select-String -SimpleMatch -Pattern $pattern)
+            if ($hits.Count -eq 0) {
+              "No generated definition found." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 8) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = $hit.LineNumber - 1
+              $limit = [Math]::Min($source.Length - 1, $start + 900)
+              for ($i = $start; $i -le $limit; $i++) {
+                if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func|OS)[A-Za-z0-9_]+ @') { break }
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== All guest functions containing rfi =====" | Add-Content -LiteralPath $result
+          $rfiHits = @($files | Select-String -SimpleMatch -Pattern "rfi")
+          foreach ($hit in $rfiHits | Select-Object -First 80) {
+            "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+            $source = Get-Content -LiteralPath $hit.Path
+            for ($i = $hit.LineNumber - 2; $i -ge 0 -and $i -ge $hit.LineNumber - 1200; $i--) {
+              if ($source[$i] -match '^void (?:fn|func|OS)[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                break
+              }
+            }
+          }
+          if ($rfiHits.Count -eq 0) { "No rfi instruction found in generated C++." | Add-Content -LiteralPath $result }
+
+          "" | Add-Content -LiteralPath $result
+          "===== Context restore and scheduler symbol registrations =====" | Add-Content -LiteralPath $result
+          $register = Join-Path $generated "recomp_register.cpp"
+          $symbolFiles = @($register, (Join-Path $generated "recomp_funcs.h"), (Join-Path $generated "recomp_common.h"))
+          foreach ($symbolFile in $symbolFiles) {
+            if (-not (Test-Path -LiteralPath $symbolFile)) { continue }
+            "----- $([System.IO.Path]::GetFileName($symbolFile)) -----" | Add-Content -LiteralPath $result
+            $hits = @(Select-String -LiteralPath $symbolFile -Pattern "OSLoadContext|OSSetCurrentContext|OSClearContext|__OSReschedule|OSCreateThread|800A4F44|800A5108|80072374|800ACE10")
+            foreach ($hit in $hits | Select-Object -First 120) {
+              "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+            }
+          }
+
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload context restore inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: context-restore-inspection
+          path: context-restore-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Find direct guest scheduler and context-restore callers
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "scheduler-context-callsites.txt"
+          "Direct call sites for SelectThread, __OSReschedule, OSLoadContext, and OSSaveContext" | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($needle in @("SelectThread(ctx, mem)", "__OSReschedule(ctx, mem)", "OSLoadContext(ctx, mem)", "OSSaveContext(ctx, mem)")) {
+            "" | Add-Content -LiteralPath $result
+            "===== $needle =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 14,12)
+            if ($hits.Count -eq 0) {
+              "No direct C++ call-site match." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 100) {
+              $source = Get-Content -LiteralPath $hit.Path
+              $signature = "Containing function: not found"
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 2500; $i--) {
+                if ($source[$i] -match '^void (?:fn|func|OS|SelectThread|__OS)[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $signature = "Containing function: " + $source[$i].Trim()
+                  break
+                }
+              }
+              "" | Add-Content -LiteralPath $result
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $signature | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== Lookup table routing =====" | Add-Content -LiteralPath $result
+          foreach ($name in @("src/os/thread_funcs.cpp", "src/os/os_funcs.cpp")) {
+            $path = Join-Path $generated $name
+            if (Test-Path -LiteralPath $path) {
+              "----- $name -----" | Add-Content -LiteralPath $result
+              Select-String -LiteralPath $path -Pattern "lookup_os_func|lookup_thread_func|__OSReschedule|OSLoadContext|SelectThread" -Context 2,3 |
+                ForEach-Object { $_.Line; $_.Context.PostContext } | Add-Content -LiteralPath $result
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload scheduler/context call-site inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheduler-context-callsite-inspection
+          path: scheduler-context-callsites.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Inspect repeated SelectThread caller and scheduler flag
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "selectthread-loop-inspection.txt"
+          "Runtime SelectThread LR: 0x800A5CDC; investigate caller and r13[-28356] scheduler flag" | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($needle in @("0x800A5CDC", "void fn_800a5c10(PPCContext* ctx, Memory* mem)", "fn_800a5c10(ctx, mem)", "ctx->r[13] + -28356", "ctx->r[13] + -28360")) {
+            "" | Add-Content -LiteralPath $result
+            "===== $needle =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 18,22)
+            if ($hits.Count -eq 0) {
+              "No generated-source match." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 50) {
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = -1
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 3000; $i--) {
+                if ($source[$i] -match '^void (?:fn|func|OS|SelectThread|__OS)[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $start = $i
+                  break
+                }
+              }
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              if ($start -ge 0) {
+                ("Containing function: " + $source[$start].Trim()) | Add-Content -LiteralPath $result
+                if ($needle -eq "void fn_800a5c10(PPCContext* ctx, Memory* mem)") {
+                  $limit = [Math]::Min($source.Length - 1, $start + 1800)
+                  for ($i = $start; $i -le $limit; $i++) {
+                    if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func|OS)[A-Za-z0-9_]+ @') { break }
+                    "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+                  }
+                } else {
+                  foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+                  $hit.Line | Add-Content -LiteralPath $result
+                  foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+                }
+              } else {
+                foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+                $hit.Line | Add-Content -LiteralPath $result
+                foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload SelectThread loop inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: selectthread-loop-inspection
+          path: selectthread-loop-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Dump scheduler wake path and DVD startup routines
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "scheduler-wake-path.txt"
+          "Complete guest bodies and call sites for the post-wakeup execution path" | Set-Content -LiteralPath $result -Encoding utf8
+
+          $targets = @(
+            "fn_800a5818",
+            "fn_800a5820",
+            "fn_800a5cfc",
+            "fn_800a4f3c",
+            "fn_800ac95c",
+            "fn_800ac968",
+            "fn_800acb9c"
+          )
+          foreach ($target in $targets) {
+            "" | Add-Content -LiteralPath $result
+            "===== FUNCTION $target =====" | Add-Content -LiteralPath $result
+            $pattern = "^void $target\(PPCContext\* ctx, Memory\* mem\) \{"
+            $match = $null
+            foreach ($file in $files) {
+              $match = Select-String -LiteralPath $file.FullName -Pattern $pattern | Select-Object -First 1
+              if ($match) { break }
+            }
+            if (-not $match) {
+              "Function body not found." | Add-Content -LiteralPath $result
+            } else {
+              $source = Get-Content -LiteralPath $match.Path
+              for ($i = $match.LineNumber - 1; $i -lt $source.Length; $i++) {
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+                if ($i -gt $match.LineNumber -and $source[$i] -match '^// ---- ') { break }
+                if ($i -gt $match.LineNumber -and $source[$i] -match '^}        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "interrupt-context-helper-inspection.txt"
+          "VI handler: fn_800acb9c; inspect registered callbacks 0x8007234C and 0x80005F18 for r30 preservation" | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($name in @("fn_800a5cfc", "func_800a5cfc", "fn_800f4c5c", "func_800f4c5c", "fn_800f4c38", "func_800f4c38", "fn_800c89e0", "func_800c89e0", "func_800AE8C8", "fn_800aed24", "func_800AEB08", "fn_800ace10", "fn_800ace18", "fn_800ace54", "fn_800ace5c", "fn_8007234c", "func_8007234c", "fn_80005f18", "func_80005f18", "fn_800b0fb4", "fn_800b02bc", "fn_800b12b4", "fn_800b0c40", "fn_800c8780", "fn_8009c858", "func_80145B70", "OSSetCurrentContext", "OSClearContext")) {
+            "" | Add-Content -LiteralPath $result
+            "===== Function $name =====" | Add-Content -LiteralPath $result
+            $pattern = "void " + $name + "(PPCContext* ctx, Memory* mem)"
+            $hits = @($files | Select-String -SimpleMatch -Pattern $pattern)
+            if ($hits.Count -eq 0) {
+              "No matching function definition." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 4) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = $hit.LineNumber - 1
+              $contextLines = 500
+              if ($name -eq "fn_80005f18" -or $name -eq "func_80005f18") { $contextLines = 1400 }
+              if ($name -eq "func_80145B70" -or $name -eq "fn_800b12b4" -or $name -eq "fn_8009c858") { $contextLines = 900 }
+              $limit = [Math]::Min($source.Length - 1, $start + $contextLines)
+              for ($i = $start; $i -le $limit; $i++) {
+                if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== Call sites that register VI callback pointers =====" | Add-Content -LiteralPath $result
+          foreach ($target in @("fn_800ace10(ctx, mem)", "fn_800ace18(ctx, mem)", "fn_800ace54(ctx, mem)", "fn_800ace5c(ctx, mem)")) {
+            "----- $target -----" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $target -Context 36,28)
+            foreach ($hit in $hits | Select-Object -First 40) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              for ($i = $hit.LineNumber - 2; $i -ge 0 -and $i -ge $hit.LineNumber - 2000; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                  break
+                }
+              }
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No call sites found." | Add-Content -LiteralPath $result }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== PowerPC GPR save/restore helpers used by fn_80005f18 =====" | Add-Content -LiteralPath $result
+          "" | Add-Content -LiteralPath $result
+          "===== Writers and references to nested callback slot r13[-31436] =====" | Add-Content -LiteralPath $result
+          $slotPattern = 'ctx->r\[13\] \+ -31436'
+          $slotHits = @($files | Select-String -Pattern $slotPattern -Context 22,24)
+          foreach ($hit in $slotHits | Select-Object -First 50) {
+            "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+            $source = Get-Content -LiteralPath $hit.Path
+            for ($i = $hit.LineNumber - 2; $i -ge 0 -and $i -ge $hit.LineNumber - 1800; $i--) {
+              if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                break
+              }
+            }
+            foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+            $hit.Line | Add-Content -LiteralPath $result
+            foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+            "---" | Add-Content -LiteralPath $result
+          }
+          if ($slotHits.Count -eq 0) { "No generated reads or writes found." | Add-Content -LiteralPath $result }
+
+          foreach ($name in @("_savegpr_25", "_restgpr_25")) {
+            "----- $name -----" | Add-Content -LiteralPath $result
+            $pattern = "void " + $name + "(PPCContext* ctx, Memory* mem)"
+            $hits = @($files | Select-String -SimpleMatch -Pattern $pattern)
+            foreach ($hit in $hits | Select-Object -First 8) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = $hit.LineNumber - 1
+              $limit = [Math]::Min($source.Length - 1, $start + 220)
+              for ($i = $start; $i -le $limit; $i++) {
+                if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func|_save|_rest)') { break }
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No generated definition found." | Add-Content -LiteralPath $result }
+          }
+
+          foreach ($name in @("OSSetCurrentContext", "OSClearContext")) {
+            "" | Add-Content -LiteralPath $result
+            "===== All generated references to $name =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $name -Context 8,10)
+            foreach ($hit in $hits | Select-Object -First 60) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              for ($i = $hit.LineNumber - 2; $i -ge 0 -and $i -ge $hit.LineNumber - 1800; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                  break
+                }
+              }
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No references found." | Add-Content -LiteralPath $result }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== Generated declarations and macro routing for context APIs =====" | Add-Content -LiteralPath $result
+          foreach ($name in @("recomp_common.h", "recomp_funcs.h", "recomp_register.cpp")) {
+            $path = Join-Path $generated $name
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            "----- $name -----" | Add-Content -LiteralPath $result
+            $hits = @(Select-String -LiteralPath $path -Pattern "OSSetCurrentContext|OSClearContext|CALL_INDIRECT|800ACB9C|800A0148" -Context 5,10)
+            foreach ($hit in $hits | Select-Object -First 80) {
+              "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
+          foreach ($name in @("recomp_register.cpp", "recomp_funcs.h", "recomp_common.h")) {
+            $path = Join-Path $generated $name
+            if (Test-Path -LiteralPath $path) {
+              "" | Add-Content -LiteralPath $result
+              "===== Symbol declarations in $name =====" | Add-Content -LiteralPath $result
+              $hits = @(Select-String -LiteralPath $path -Pattern "OSSetCurrentContext|OSClearContext|800ACB9C|800ACDF8")
+              foreach ($hit in $hits | Select-Object -First 100) {
+                "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              }
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload interrupt context helper inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: interrupt-context-helper-inspection
+          path: interrupt-context-helper-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Locate invalid-access caller LR
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $result = Join-Path $env:GITHUB_WORKSPACE "lr-caller-inspection.txt"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          "Guest LR from runtime log: 0x800AEAB4" | Set-Content -LiteralPath $result -Encoding utf8
+          $hits = @($files | Select-String -SimpleMatch -Pattern "0x800AEAB4" -Context 18,22)
+          if ($hits.Count -eq 0) {
+            "No literal 0x800AEAB4 was found in generated C++." | Add-Content -LiteralPath $result
+            "Searching guest return-address references may require disassembly mapping." | Add-Content -LiteralPath $result
+          }
+          foreach ($hit in $hits | Select-Object -First 12) {
+            $source = Get-Content -LiteralPath $hit.Path
+            $start = -1
+            for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 1200; $i--) {
+              if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') { $start = $i; break }
+            }
+            "" | Add-Content -LiteralPath $result
+            "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+            if ($start -ge 0) {
+              ("Containing function: " + $source[$start].Trim()) | Add-Content -LiteralPath $result
+              $from = [Math]::Max($start, $hit.LineNumber - 32)
+              $to = [Math]::Min($source.Length - 1, $hit.LineNumber + 48)
+              for ($i = $from; $i -le $to; $i++) { "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result }
+            } else {
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+            }
+            "---" | Add-Content -LiteralPath $result
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload LR caller inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: lr-caller-inspection
+          path: lr-caller-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Inspect stalled function and call site
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $functionFile = Join-Path $generated "recomp_0016.cpp"
+          $callerFile = Join-Path $generated "recomp_0018.cpp"
+          if (-not (Test-Path -LiteralPath $functionFile)) { throw "recomp_0016.cpp is missing." }
+          if (-not (Test-Path -LiteralPath $callerFile)) { throw "recomp_0018.cpp is missing." }
+          $result = Join-Path $env:GITHUB_WORKSPACE "stalled-guest-function-inspection.txt"
+          "Target function: fn_800b4fd8 (guest address 0x800B4FD8)" | Set-Content -LiteralPath $result -Encoding utf8
+          "===== Function body (recomp_0016.cpp) =====" | Add-Content -LiteralPath $result
+          $functionHit = Select-String -Path $functionFile -Pattern "void fn_800b4fd8(PPCContext* ctx, Memory* mem)" -SimpleMatch -Context 0,240
+          if (-not $functionHit) { throw "Could not find fn_800b4fd8 function body." }
+          foreach ($line in $functionHit[0].Context.PreContext) { $line | Add-Content -LiteralPath $result }
+          $functionHit[0].Line | Add-Content -LiteralPath $result
+          foreach ($line in $functionHit[0].Context.PostContext) { $line | Add-Content -LiteralPath $result }
+          "" | Add-Content -LiteralPath $result
+          "===== Call site (recomp_0018.cpp, LR 0x800BA65C) =====" | Add-Content -LiteralPath $result
+          $callerHits = @(Select-String -Path $callerFile -Pattern "0x800BA65C" -SimpleMatch -Context 50,30)
+          foreach ($hit in $callerHits) {
+            foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+            $hit.Line | Add-Content -LiteralPath $result
+            foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+            "---" | Add-Content -LiteralPath $result
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+
+      - name: Inspect helper functions and indirect callback
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $result = Join-Path $env:GITHUB_WORKSPACE "stalled-guest-callchain.txt"
+          $patterns = @(
+            "void fn_800ba494(PPCContext* ctx, Memory* mem)",
+            "void func_800ba494(PPCContext* ctx, Memory* mem)",
+            "void fn_800ba49c(PPCContext* ctx, Memory* mem)",
+            "void func_800ba49c(PPCContext* ctx, Memory* mem)",
+            "void fn_800ba4b4(PPCContext* ctx, Memory* mem)",
+            "void func_800ba4b4(PPCContext* ctx, Memory* mem)",
+            "void fn_800ba638(PPCContext* ctx, Memory* mem)"
+          )
+          foreach ($pattern in $patterns) {
+            "===== Pattern: $pattern =====" | Add-Content -LiteralPath $result
+            $hits = @(Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp" |
+              Select-String -SimpleMatch -Pattern $pattern -Context 0,130)
+            if ($hits.Count -eq 0) {
+              "No match found." | Add-Content -LiteralPath $result
+            }
+            foreach ($hit in $hits) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Inspect current black-screen guest loop
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "black-screen-guest-loop.txt"
+          "Runtime targets: 0x800ACB9C, 0x370002CC, 0x3700019C" | Set-Content -LiteralPath $result -Encoding utf8
+          foreach ($target in @("0x800ACB9C", "0x800ABB08", "0x800ABD68", "0x800ABDF8", "0x800AC4DC", "0x800ACA40", "0x800ACA94", "0x800AEAB4", "0x370002CC", "0x3700019C")) {
+            "" | Add-Content -LiteralPath $result
+            "===== $target =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $target)
+            if ($hits.Count -eq 0) {
+              "No generated-source match found." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 12) {
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = -1
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 500; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $start = $i
+                  break
+                }
+              }
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              if ($start -ge 0) {
+                $limit = [Math]::Min($source.Length - 1, $start + 1500)
+                for ($i = $start; $i -le $limit; $i++) {
+                  if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
+                  $source[$i] | Add-Content -LiteralPath $result
+                }
+              } else {
+                foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+                $hit.Line | Add-Content -LiteralPath $result
+                foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+          "" | Add-Content -LiteralPath $result
+          "===== Cross-references to fn_800acb9c =====" | Add-Content -LiteralPath $result
+          $references = @($files | Select-String -SimpleMatch -Pattern "fn_800acb9c")
+          foreach ($hit in $references | Select-Object -First 100) {
+            "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+          }
+          "" | Add-Content -LiteralPath $result
+          "===== Writes to interrupt-handler globals =====" | Add-Content -LiteralPath $result
+          foreach ($offset in @("-28100", "-28104", "-28108", "-28116", "-28120", "-28124")) {
+            "----- r13 $offset -----" | Add-Content -LiteralPath $result
+            $pattern = 'MEM_WRITE(?:8|16|32)\(ctx->r\[13\] \+ ' + [regex]::Escape($offset) + ','
+            $hits = @($files | Select-String -Pattern $pattern -Context 150,40)
+            foreach ($hit in $hits | Select-Object -First 30) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $signature = "Containing function: not found"
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 2000; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $signature = "Containing function: " + $source[$i].Trim()
+                  break
+                }
+              }
+              $signature | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No stores found." | Add-Content -LiteralPath $result }
+          }
+          "" | Add-Content -LiteralPath $result
+          "===== DVD low-level helper symbol references =====" | Add-Content -LiteralPath $result
+          foreach ($name in @("DVDLowReset", "DVDLowReadDiskID", "DVDLowRead", "DVDLowSeek", "DVDLowReadID", "fn_800ac4dc")) {
+            "----- $name -----" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $name -Context 20,40)
+            foreach ($hit in $hits | Select-Object -First 30) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 2500; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)|^void DVD[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                  break
+                }
+              }
+            }
+            if ($hits.Count -eq 0) { "No generated-source match." | Add-Content -LiteralPath $result }
+          }
+          $register = Join-Path $generated "recomp_register.cpp"
+          "===== Function registration near target =====" | Add-Content -LiteralPath $result
+          foreach ($address in @("800ACB9C", "800ACA40", "800ACA94")) {
+            "===== Registration for $address =====" | Add-Content -LiteralPath $result
+            $registrationHits = @(Select-String -Path $register -Pattern $address -SimpleMatch)
+            foreach ($hit in $registrationHits) { $hit.Line | Add-Content -LiteralPath $result }
+          }
+          foreach ($hit in $registrationHits) { $hit.Line | Add-Content -LiteralPath $result }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Inspect DVD initialization symbols and calls
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $result = Join-Path $env:GITHUB_WORKSPACE "dvd-init-inspection.txt"
+          $sourceFiles = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $patterns = @("DVDReadDiskID", "DVDReset", "DVDGetDriveStatus")
+          foreach ($pattern in $patterns) {
+            "" | Add-Content -LiteralPath $result
+            "===== $pattern =====" | Add-Content -LiteralPath $result
+            $hits = @($sourceFiles | Select-String -SimpleMatch -Pattern $pattern)
+            foreach ($hit in $hits | Select-Object -First 40) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              for ($i = $hit.LineNumber - 2; $i -ge 0 -and $i -ge $hit.LineNumber - 1200; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                  break
+                }
+              }
+            }
+            if ($hits.Count -eq 0) { "No match in generated C++." | Add-Content -LiteralPath $result }
+          }
+          foreach ($name in @("recomp_funcs.h", "recomp_common.h", "recomp_register.cpp")) {
+            $path = Join-Path $generated $name
+            if (Test-Path -LiteralPath $path) {
+              "" | Add-Content -LiteralPath $result
+              "===== $name symbol declarations / registration =====" | Add-Content -LiteralPath $result
+              $hits = @(Select-String -LiteralPath $path -Pattern "DVDReadDiskID|DVDReset|DVDGetDriveStatus|DVDLowReset|DVDLowReadDiskID|DVDLowRead|DVDLowSeek|DVDLowReadID|800ACA94")
+              foreach ($hit in $hits | Select-Object -First 100) {
+                "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              }
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload DVD initialization inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: dvd-init-inspection
+          path: dvd-init-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload black-screen guest-loop inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: black-screen-guest-loop
+          path: black-screen-guest-loop.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload call-chain inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: stalled-guest-callchain
+          path: stalled-guest-callchain.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload guest function inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: stalled-guest-function-inspection
+          path: stalled-guest-function-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+) { break }
+              }
+            }
+            "" | Add-Content -LiteralPath $result
+            "===== CALL SITES $target =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern "$target(ctx, mem)" -Context 3,3)
+            if ($hits.Count -eq 0) {
+              "No direct call sites." | Add-Content -LiteralPath $result
+            } else {
+              foreach ($hit in $hits | Select-Object -First 80) {
+                "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+                foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+                $hit.Line | Add-Content -LiteralPath $result
+                foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+                "---" | Add-Content -LiteralPath $result
+              }
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload scheduler wake path inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheduler-wake-path-inspection
+          path: scheduler-wake-path.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Inspect interrupt context helpers and call sites
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "interrupt-context-helper-inspection.txt"
+          "VI handler: fn_800acb9c; inspect registered callbacks 0x8007234C and 0x80005F18 for r30 preservation" | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($name in @("fn_800a5cfc", "func_800a5cfc", "fn_800f4c5c", "func_800f4c5c", "fn_800f4c38", "func_800f4c38", "fn_800c89e0", "func_800c89e0", "func_800AE8C8", "fn_800aed24", "func_800AEB08", "fn_800ace10", "fn_800ace18", "fn_800ace54", "fn_800ace5c", "fn_8007234c", "func_8007234c", "fn_80005f18", "func_80005f18", "fn_800b0fb4", "fn_800b02bc", "fn_800b12b4", "fn_800b0c40", "fn_800c8780", "fn_8009c858", "func_80145B70", "OSSetCurrentContext", "OSClearContext")) {
+            "" | Add-Content -LiteralPath $result
+            "===== Function $name =====" | Add-Content -LiteralPath $result
+            $pattern = "void " + $name + "(PPCContext* ctx, Memory* mem)"
+            $hits = @($files | Select-String -SimpleMatch -Pattern $pattern)
+            if ($hits.Count -eq 0) {
+              "No matching function definition." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 4) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = $hit.LineNumber - 1
+              $contextLines = 500
+              if ($name -eq "fn_80005f18" -or $name -eq "func_80005f18") { $contextLines = 1400 }
+              if ($name -eq "func_80145B70" -or $name -eq "fn_800b12b4" -or $name -eq "fn_8009c858") { $contextLines = 900 }
+              $limit = [Math]::Min($source.Length - 1, $start + $contextLines)
+              for ($i = $start; $i -le $limit; $i++) {
+                if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== Call sites that register VI callback pointers =====" | Add-Content -LiteralPath $result
+          foreach ($target in @("fn_800ace10(ctx, mem)", "fn_800ace18(ctx, mem)", "fn_800ace54(ctx, mem)", "fn_800ace5c(ctx, mem)")) {
+            "----- $target -----" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $target -Context 36,28)
+            foreach ($hit in $hits | Select-Object -First 40) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              for ($i = $hit.LineNumber - 2; $i -ge 0 -and $i -ge $hit.LineNumber - 2000; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                  break
+                }
+              }
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No call sites found." | Add-Content -LiteralPath $result }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== PowerPC GPR save/restore helpers used by fn_80005f18 =====" | Add-Content -LiteralPath $result
+          "" | Add-Content -LiteralPath $result
+          "===== Writers and references to nested callback slot r13[-31436] =====" | Add-Content -LiteralPath $result
+          $slotPattern = 'ctx->r\[13\] \+ -31436'
+          $slotHits = @($files | Select-String -Pattern $slotPattern -Context 22,24)
+          foreach ($hit in $slotHits | Select-Object -First 50) {
+            "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+            $source = Get-Content -LiteralPath $hit.Path
+            for ($i = $hit.LineNumber - 2; $i -ge 0 -and $i -ge $hit.LineNumber - 1800; $i--) {
+              if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                break
+              }
+            }
+            foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+            $hit.Line | Add-Content -LiteralPath $result
+            foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+            "---" | Add-Content -LiteralPath $result
+          }
+          if ($slotHits.Count -eq 0) { "No generated reads or writes found." | Add-Content -LiteralPath $result }
+
+          foreach ($name in @("_savegpr_25", "_restgpr_25")) {
+            "----- $name -----" | Add-Content -LiteralPath $result
+            $pattern = "void " + $name + "(PPCContext* ctx, Memory* mem)"
+            $hits = @($files | Select-String -SimpleMatch -Pattern $pattern)
+            foreach ($hit in $hits | Select-Object -First 8) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = $hit.LineNumber - 1
+              $limit = [Math]::Min($source.Length - 1, $start + 220)
+              for ($i = $start; $i -le $limit; $i++) {
+                if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func|_save|_rest)') { break }
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No generated definition found." | Add-Content -LiteralPath $result }
+          }
+
+          foreach ($name in @("OSSetCurrentContext", "OSClearContext")) {
+            "" | Add-Content -LiteralPath $result
+            "===== All generated references to $name =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $name -Context 8,10)
+            foreach ($hit in $hits | Select-Object -First 60) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              for ($i = $hit.LineNumber - 2; $i -ge 0 -and $i -ge $hit.LineNumber - 1800; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                  break
+                }
+              }
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No references found." | Add-Content -LiteralPath $result }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== Generated declarations and macro routing for context APIs =====" | Add-Content -LiteralPath $result
+          foreach ($name in @("recomp_common.h", "recomp_funcs.h", "recomp_register.cpp")) {
+            $path = Join-Path $generated $name
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            "----- $name -----" | Add-Content -LiteralPath $result
+            $hits = @(Select-String -LiteralPath $path -Pattern "OSSetCurrentContext|OSClearContext|CALL_INDIRECT|800ACB9C|800A0148" -Context 5,10)
+            foreach ($hit in $hits | Select-Object -First 80) {
+              "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
+          foreach ($name in @("recomp_register.cpp", "recomp_funcs.h", "recomp_common.h")) {
+            $path = Join-Path $generated $name
+            if (Test-Path -LiteralPath $path) {
+              "" | Add-Content -LiteralPath $result
+              "===== Symbol declarations in $name =====" | Add-Content -LiteralPath $result
+              $hits = @(Select-String -LiteralPath $path -Pattern "OSSetCurrentContext|OSClearContext|800ACB9C|800ACDF8")
+              foreach ($hit in $hits | Select-Object -First 100) {
+                "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              }
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload interrupt context helper inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: interrupt-context-helper-inspection
+          path: interrupt-context-helper-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Locate invalid-access caller LR
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $result = Join-Path $env:GITHUB_WORKSPACE "lr-caller-inspection.txt"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          "Guest LR from runtime log: 0x800AEAB4" | Set-Content -LiteralPath $result -Encoding utf8
+          $hits = @($files | Select-String -SimpleMatch -Pattern "0x800AEAB4" -Context 18,22)
+          if ($hits.Count -eq 0) {
+            "No literal 0x800AEAB4 was found in generated C++." | Add-Content -LiteralPath $result
+            "Searching guest return-address references may require disassembly mapping." | Add-Content -LiteralPath $result
+          }
+          foreach ($hit in $hits | Select-Object -First 12) {
+            $source = Get-Content -LiteralPath $hit.Path
+            $start = -1
+            for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 1200; $i--) {
+              if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') { $start = $i; break }
+            }
+            "" | Add-Content -LiteralPath $result
+            "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+            if ($start -ge 0) {
+              ("Containing function: " + $source[$start].Trim()) | Add-Content -LiteralPath $result
+              $from = [Math]::Max($start, $hit.LineNumber - 32)
+              $to = [Math]::Min($source.Length - 1, $hit.LineNumber + 48)
+              for ($i = $from; $i -le $to; $i++) { "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result }
+            } else {
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+            }
+            "---" | Add-Content -LiteralPath $result
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload LR caller inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: lr-caller-inspection
+          path: lr-caller-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Inspect stalled function and call site
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $functionFile = Join-Path $generated "recomp_0016.cpp"
+          $callerFile = Join-Path $generated "recomp_0018.cpp"
+          if (-not (Test-Path -LiteralPath $functionFile)) { throw "recomp_0016.cpp is missing." }
+          if (-not (Test-Path -LiteralPath $callerFile)) { throw "recomp_0018.cpp is missing." }
+          $result = Join-Path $env:GITHUB_WORKSPACE "stalled-guest-function-inspection.txt"
+          "Target function: fn_800b4fd8 (guest address 0x800B4FD8)" | Set-Content -LiteralPath $result -Encoding utf8
+          "===== Function body (recomp_0016.cpp) =====" | Add-Content -LiteralPath $result
+          $functionHit = Select-String -Path $functionFile -Pattern "void fn_800b4fd8(PPCContext* ctx, Memory* mem)" -SimpleMatch -Context 0,240
+          if (-not $functionHit) { throw "Could not find fn_800b4fd8 function body." }
+          foreach ($line in $functionHit[0].Context.PreContext) { $line | Add-Content -LiteralPath $result }
+          $functionHit[0].Line | Add-Content -LiteralPath $result
+          foreach ($line in $functionHit[0].Context.PostContext) { $line | Add-Content -LiteralPath $result }
+          "" | Add-Content -LiteralPath $result
+          "===== Call site (recomp_0018.cpp, LR 0x800BA65C) =====" | Add-Content -LiteralPath $result
+          $callerHits = @(Select-String -Path $callerFile -Pattern "0x800BA65C" -SimpleMatch -Context 50,30)
+          foreach ($hit in $callerHits) {
+            foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+            $hit.Line | Add-Content -LiteralPath $result
+            foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+            "---" | Add-Content -LiteralPath $result
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+
+      - name: Inspect helper functions and indirect callback
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $result = Join-Path $env:GITHUB_WORKSPACE "stalled-guest-callchain.txt"
+          $patterns = @(
+            "void fn_800ba494(PPCContext* ctx, Memory* mem)",
+            "void func_800ba494(PPCContext* ctx, Memory* mem)",
+            "void fn_800ba49c(PPCContext* ctx, Memory* mem)",
+            "void func_800ba49c(PPCContext* ctx, Memory* mem)",
+            "void fn_800ba4b4(PPCContext* ctx, Memory* mem)",
+            "void func_800ba4b4(PPCContext* ctx, Memory* mem)",
+            "void fn_800ba638(PPCContext* ctx, Memory* mem)"
+          )
+          foreach ($pattern in $patterns) {
+            "===== Pattern: $pattern =====" | Add-Content -LiteralPath $result
+            $hits = @(Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp" |
+              Select-String -SimpleMatch -Pattern $pattern -Context 0,130)
+            if ($hits.Count -eq 0) {
+              "No match found." | Add-Content -LiteralPath $result
+            }
+            foreach ($hit in $hits) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Inspect current black-screen guest loop
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "black-screen-guest-loop.txt"
+          "Runtime targets: 0x800ACB9C, 0x370002CC, 0x3700019C" | Set-Content -LiteralPath $result -Encoding utf8
+          foreach ($target in @("0x800ACB9C", "0x800ABB08", "0x800ABD68", "0x800ABDF8", "0x800AC4DC", "0x800ACA40", "0x800ACA94", "0x800AEAB4", "0x370002CC", "0x3700019C")) {
+            "" | Add-Content -LiteralPath $result
+            "===== $target =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $target)
+            if ($hits.Count -eq 0) {
+              "No generated-source match found." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 12) {
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = -1
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 500; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $start = $i
+                  break
+                }
+              }
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              if ($start -ge 0) {
+                $limit = [Math]::Min($source.Length - 1, $start + 1500)
+                for ($i = $start; $i -le $limit; $i++) {
+                  if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
+                  $source[$i] | Add-Content -LiteralPath $result
+                }
+              } else {
+                foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+                $hit.Line | Add-Content -LiteralPath $result
+                foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+          "" | Add-Content -LiteralPath $result
+          "===== Cross-references to fn_800acb9c =====" | Add-Content -LiteralPath $result
+          $references = @($files | Select-String -SimpleMatch -Pattern "fn_800acb9c")
+          foreach ($hit in $references | Select-Object -First 100) {
+            "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+          }
+          "" | Add-Content -LiteralPath $result
+          "===== Writes to interrupt-handler globals =====" | Add-Content -LiteralPath $result
+          foreach ($offset in @("-28100", "-28104", "-28108", "-28116", "-28120", "-28124")) {
+            "----- r13 $offset -----" | Add-Content -LiteralPath $result
+            $pattern = 'MEM_WRITE(?:8|16|32)\(ctx->r\[13\] \+ ' + [regex]::Escape($offset) + ','
+            $hits = @($files | Select-String -Pattern $pattern -Context 150,40)
+            foreach ($hit in $hits | Select-Object -First 30) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $signature = "Containing function: not found"
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 2000; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $signature = "Containing function: " + $source[$i].Trim()
+                  break
+                }
+              }
+              $signature | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No stores found." | Add-Content -LiteralPath $result }
+          }
+          "" | Add-Content -LiteralPath $result
+          "===== DVD low-level helper symbol references =====" | Add-Content -LiteralPath $result
+          foreach ($name in @("DVDLowReset", "DVDLowReadDiskID", "DVDLowRead", "DVDLowSeek", "DVDLowReadID", "fn_800ac4dc")) {
+            "----- $name -----" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $name -Context 20,40)
+            foreach ($hit in $hits | Select-Object -First 30) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 2500; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)|^void DVD[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                  break
+                }
+              }
+            }
+            if ($hits.Count -eq 0) { "No generated-source match." | Add-Content -LiteralPath $result }
+          }
+          $register = Join-Path $generated "recomp_register.cpp"
+          "===== Function registration near target =====" | Add-Content -LiteralPath $result
+          foreach ($address in @("800ACB9C", "800ACA40", "800ACA94")) {
+            "===== Registration for $address =====" | Add-Content -LiteralPath $result
+            $registrationHits = @(Select-String -Path $register -Pattern $address -SimpleMatch)
+            foreach ($hit in $registrationHits) { $hit.Line | Add-Content -LiteralPath $result }
+          }
+          foreach ($hit in $registrationHits) { $hit.Line | Add-Content -LiteralPath $result }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Inspect DVD initialization symbols and calls
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $result = Join-Path $env:GITHUB_WORKSPACE "dvd-init-inspection.txt"
+          $sourceFiles = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $patterns = @("DVDReadDiskID", "DVDReset", "DVDGetDriveStatus")
+          foreach ($pattern in $patterns) {
+            "" | Add-Content -LiteralPath $result
+            "===== $pattern =====" | Add-Content -LiteralPath $result
+            $hits = @($sourceFiles | Select-String -SimpleMatch -Pattern $pattern)
+            foreach ($hit in $hits | Select-Object -First 40) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              for ($i = $hit.LineNumber - 2; $i -ge 0 -and $i -ge $hit.LineNumber - 1200; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                  break
+                }
+              }
+            }
+            if ($hits.Count -eq 0) { "No match in generated C++." | Add-Content -LiteralPath $result }
+          }
+          foreach ($name in @("recomp_funcs.h", "recomp_common.h", "recomp_register.cpp")) {
+            $path = Join-Path $generated $name
+            if (Test-Path -LiteralPath $path) {
+              "" | Add-Content -LiteralPath $result
+              "===== $name symbol declarations / registration =====" | Add-Content -LiteralPath $result
+              $hits = @(Select-String -LiteralPath $path -Pattern "DVDReadDiskID|DVDReset|DVDGetDriveStatus|DVDLowReset|DVDLowReadDiskID|DVDLowRead|DVDLowSeek|DVDLowReadID|800ACA94")
+              foreach ($hit in $hits | Select-Object -First 100) {
+                "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              }
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload DVD initialization inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: dvd-init-inspection
+          path: dvd-init-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload black-screen guest-loop inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: black-screen-guest-loop
+          path: black-screen-guest-loop.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload call-chain inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: stalled-guest-callchain
+          path: stalled-guest-callchain.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload guest function inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: stalled-guest-function-inspection
+          path: stalled-guest-function-inspection.txt
+          if-no-files-found: error
+          retention-days: 7

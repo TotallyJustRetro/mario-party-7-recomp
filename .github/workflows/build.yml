@@ -44,7 +44,7 @@ jobs:
 
   compile-generated:
     needs: source-check
-    if: needs.source-check.outputs.configured == 'true'
+    if: needs.source-check.outputs.configured == 'true' && github.base_ref == 'main'
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
