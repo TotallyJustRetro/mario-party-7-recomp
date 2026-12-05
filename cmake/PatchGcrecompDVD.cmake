@@ -177,4 +177,18 @@ void set_game_root(const std::string& path) {
     endif()
     string(REPLACE "${_mp7_root_old}" "${_mp7_root_new}" _mp7_os_funcs "${_mp7_os_funcs}")
 endif()
+
+# DVDInit is a real game routine, not a harmless no-op. It calls __DVDFSInit,
+# which reads the relocated FST pointer from low memory and fills the DVD/FST
+# globals used by MP7's native fn_800a94cc path walker. Leaving gcrecomp's
+# generic dvd_init_stub registered skips all of that guest-side initialization.
+set(_mp7_dvd_init_hle_entry [=[
+    { "DVDInit",                dvd_init_stub },
+]=])
+string(FIND "${_mp7_os_funcs}" "${_mp7_dvd_init_hle_entry}" _mp7_dvd_init_hle_pos)
+if(_mp7_dvd_init_hle_pos EQUAL -1)
+    message(FATAL_ERROR "Cannot restore native MP7 DVDInit: gcrecomp DVDInit HLE entry was not found.")
+endif()
+string(REPLACE "${_mp7_dvd_init_hle_entry}" "" _mp7_os_funcs "${_mp7_os_funcs}")
+
 file(WRITE "${_mp7_os_funcs_source}" "${_mp7_os_funcs}")
