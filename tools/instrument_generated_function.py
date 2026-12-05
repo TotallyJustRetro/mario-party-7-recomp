@@ -71,7 +71,7 @@ def instrument(
     entry_lines = [
         f"    // {marker}",
         f'    std::fprintf(stderr, "[MP7 parser trace] entered {function_name} '
-        'r1=%08X r3=%08X r4=%08X r5=%08X r6=%08X\\\\n", '
+        'r1=%08X r3=%08X r4=%08X r5=%08X r6=%08X\\n", '
         'ctx->r[1], ctx->r[3], ctx->r[4], ctx->r[5], ctx->r[6]);',
         "    std::fflush(stderr);",
     ]
@@ -83,7 +83,7 @@ def instrument(
             '        std::fprintf(stderr, "%02X", static_cast<unsigned>(_mp7_byte));',
             "        if (_mp7_byte == 0) break;",
             "    }",
-            '    std::fprintf(stderr, "\\\\n");',
+            '    std::fprintf(stderr, "\\n");',
             "    std::fflush(stderr);",
         ])
     entry = "\n".join(entry_lines) + "\n"
@@ -96,7 +96,7 @@ def instrument(
         indent = match.group("indent")
         log = (
             f'{indent}std::fprintf(stderr, "[MP7 parser trace] {function_name} '
-            f'return#{return_index} r3=%08X\\\\n", ctx->r[3]);\n'
+            f'return#{return_index} r3=%08X\\n", ctx->r[3]);\n'
             f'{indent}std::fflush(stderr);\n'
         )
         patched_body = patched_body[:match.start()] + log + patched_body[match.start():]
