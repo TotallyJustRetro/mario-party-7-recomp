@@ -174,7 +174,7 @@ void os_select_thread(PPCContext* ctx, Memory* mem) {
     reschedule(op.lk);
 }
 
-void os_reschedule(PPCContext* ctx, Memory* mem) {]=]
+void os_reschedule(PPCContext* ctx, Memory* mem) {]=])
     string(REPLACE "${_mp7_select_impl_needle}" "${_mp7_select_impl_replacement}"
         _mp7_select_impl_source "${_mp7_select_impl_source}")
     file(WRITE "${_mp7_sched_impl}" "${_mp7_select_impl_source}")
