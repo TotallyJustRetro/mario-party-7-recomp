@@ -157,6 +157,14 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
         get_filename_component(_mp7_parser_source_name "${MP7_PARSER_TRACE_SOURCE}" NAME)
         string(REPLACE "." "\\." _mp7_parser_object_regex "${_mp7_parser_source_name}.obj")
         list(FILTER MP7_PREBUILT_GAME_OBJECTS EXCLUDE REGEX "${_mp7_parser_object_regex}$")
+        if(NOT MP7_PATH_LOOKUP_TRACE_SOURCE STREQUAL MP7_PARSER_TRACE_SOURCE
+           AND NOT MP7_PATH_LOOKUP_TRACE_SOURCE STREQUAL MP7_STARTUP_TRACE_SOURCE
+           AND NOT MP7_PATH_LOOKUP_TRACE_SOURCE STREQUAL MP7_PARENT_TRACE_SOURCE
+           AND NOT MP7_PATH_LOOKUP_TRACE_SOURCE STREQUAL MP7_RESOURCE_TRACE_SOURCE)
+            get_filename_component(_mp7_lookup_source_name "${MP7_PATH_LOOKUP_TRACE_SOURCE}" NAME)
+            string(REPLACE "." "\\." _mp7_lookup_object_regex "${_mp7_lookup_source_name}.obj")
+            list(FILTER MP7_PREBUILT_GAME_OBJECTS EXCLUDE REGEX "${_mp7_lookup_object_regex}$")
+        endif()
         set(MP7_GAME_OBJECTS ${MP7_PREBUILT_GAME_OBJECTS})
         add_library(mp7_parent_trace OBJECT "${MP7_PARENT_TRACE_SOURCE}")
         target_include_directories(mp7_parent_trace PRIVATE
@@ -200,6 +208,24 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
                     -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
             endif()
             list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_path_parser_trace>)
+        endif()
+
+        if(NOT MP7_PATH_LOOKUP_TRACE_SOURCE STREQUAL MP7_PARSER_TRACE_SOURCE
+           AND NOT MP7_PATH_LOOKUP_TRACE_SOURCE STREQUAL MP7_STARTUP_TRACE_SOURCE
+           AND NOT MP7_PATH_LOOKUP_TRACE_SOURCE STREQUAL MP7_PARENT_TRACE_SOURCE
+           AND NOT MP7_PATH_LOOKUP_TRACE_SOURCE STREQUAL MP7_RESOURCE_TRACE_SOURCE)
+            add_library(mp7_path_lookup_trace OBJECT "${MP7_PATH_LOOKUP_TRACE_SOURCE}")
+            target_include_directories(mp7_path_lookup_trace PRIVATE
+                "${MP7_RECOMP_DIR}"
+                "${gcrecomp_SOURCE_DIR}/include")
+            set_property(TARGET mp7_path_lookup_trace PROPERTY CXX_SCAN_FOR_MODULES OFF)
+            if(MSVC)
+                target_compile_options(mp7_path_lookup_trace PRIVATE /W0 /bigobj)
+            else()
+                target_compile_options(mp7_path_lookup_trace PRIVATE
+                    -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
+            endif()
+            list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_path_lookup_trace>)
         endif()
     endif()
 else()
