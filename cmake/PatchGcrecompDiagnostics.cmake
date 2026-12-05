@@ -200,7 +200,7 @@ if(NOT _mp7_func_source MATCHES "MP7_VI_CALLBACK_R30_AUDIT")
             const uint32_t save_slot_value = (has_r30_stack_save && memory) ? memory->read32(save_slot_addr) : 0;
             std::fprintf(stderr,
                          "[MP7 callback audit] target=0x%08X caller_lr=0x%08X entry_r30=0x%08X exit_r30=0x%08X "
-                         "entry_sp=0x%08X exit_sp=0x%08X saved_r30=0x%08X\\n",
+                         "entry_sp=0x%08X exit_sp=0x%08X saved_r30=0x%08X\n",
                          target, caller_lr, entry_r30, context->r[30], entry_sp,
                          context->r[1], save_slot_value);
             std::fflush(stderr);
