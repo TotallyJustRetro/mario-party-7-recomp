@@ -14,6 +14,7 @@ on:
       - "CMakeLists.txt"
       - "cmake/PatchGcrecompDiagnostics.cmake"
       - "cmake/PatchGcrecompMP7Scheduler.cmake"
+      - "cmake/PatchMP7StartupTrace.cmake"
   workflow_dispatch:
 
 permissions:
@@ -351,7 +352,7 @@ jobs:
       - name: Configure final executable link
         shell: powershell
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" "-DMP7_EXTERNAL_GAME_OBJECTS_DIR=$env:GITHUB_WORKSPACE\prebuilt-game-objects" "-DSDL2_DIR=$env:SDL2_DIR" -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_C_USING_LINKER_LLD=$env:LLVM_LINKER" "-DCMAKE_CXX_USING_LINKER_LLD=$env:LLVM_LINKER" -DCMAKE_C_USING_LINKER_MODE=TOOL -DCMAKE_CXX_USING_LINKER_MODE=TOOL
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" "-DMP7_EXTERNAL_GAME_OBJECTS_DIR=$env:GITHUB_WORKSPACE\prebuilt-game-objects" "-DSDL2_DIR=$env:SDL2_DIR" -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_C_USING_LINKER_LLD=$env:LLVM_LINKER" "-DCMAKE_CXX_USING_LINKER_LLD=$env:LLVM_LINKER" -DCMAKE_C_USING_LINKER_MODE=TOOL -DCMAKE_CXX_USING_LINKER_MODE=TOOL -DMP7_STARTUP_TRACE=ON
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build gcrecomp runtime libraries
@@ -381,7 +382,7 @@ jobs:
       - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
-          name: CruiseNavigator-prebuilt-objects-windows
+          name: CruiseNavigator-startup-trace-windows
           path: dist/
           if-no-files-found: error
           retention-days: 7
