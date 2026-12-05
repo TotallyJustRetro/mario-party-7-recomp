@@ -109,3 +109,84 @@ jobs:
           path: mp7-fst-lookup-inspection.txt
           if-no-files-found: error
           retention-days: 7
+
+      - name: Inspect MP7 Audio Interface initialization
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "mp7-ai-init-inspection.txt"
+          "MP7 Audio Interface initialization inspection" | Set-Content -LiteralPath $result -Encoding utf8
+
+          $targets = @(
+            "fn_800b2140",
+            "fn_800b2004",
+            "fn_800b242c",
+            "fn_800b1f10",
+            "fn_800b1e28",
+            "func_800B20D8",
+            "func_800B2104",
+            "func_800B2130",
+            "func_800B2114",
+            "func_800B20E8"
+          )
+          foreach ($target in $targets) {
+            "" | Add-Content -LiteralPath $result
+            "===== FUNCTION $target =====" | Add-Content -LiteralPath $result
+            $pattern = "^void $([regex]::Escape($target))\(PPCContext\* ctx, Memory\* mem\) \{"
+            $hit = $null
+            foreach ($file in $files) {
+              $hit = Select-String -LiteralPath $file.FullName -Pattern $pattern | Select-Object -First 1
+              if ($hit) { break }
+            }
+            if (-not $hit) {
+              "Definition not found." | Add-Content -LiteralPath $result
+              continue
+            }
+            "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+            $source = Get-Content -LiteralPath $hit.Path
+            $start = $hit.LineNumber - 1
+            $limit = [Math]::Min($source.Length - 1, $start + 2200)
+            for ($i = $start; $i -le $limit; $i++) {
+              if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
+              "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+            }
+            "---" | Add-Content -LiteralPath $result
+          }
+
+          foreach ($needle in @(
+            "fn_800b242c(ctx, mem)",
+            "fn_800b2004(ctx, mem)",
+            "fn_800b2140(ctx, mem)",
+            "func_800B20D8(ctx, mem)",
+            "func_800B2104(ctx, mem)",
+            "func_800B2130(ctx, mem)",
+            "func_800B2114(ctx, mem)",
+            "func_800B20E8(ctx, mem)",
+            "27648",
+            "27652",
+            "27656",
+            "27660"
+          )) {
+            "" | Add-Content -LiteralPath $result
+            "===== REFERENCES: $needle =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 5,5)
+            foreach ($match in $hits | Select-Object -First 60) {
+              "$($match.Path):$($match.LineNumber): $($match.Line.Trim())" | Add-Content -LiteralPath $result
+              foreach ($line in $match.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $match.Line | Add-Content -LiteralPath $result
+              foreach ($line in $match.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No references found." | Add-Content -LiteralPath $result }
+          }
+
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload MP7 Audio Interface inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp7-ai-init-inspection
+          path: mp7-ai-init-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
