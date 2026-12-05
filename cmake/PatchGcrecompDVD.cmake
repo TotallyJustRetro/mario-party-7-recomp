@@ -119,23 +119,27 @@ static void dvd_convert_path_to_entrynum(PPCContext* ctx, Memory* mem) {
     // MP7_DVD_PATH_TRACE_CONVERT
     const std::string path = read_guest_path(mem, ctx->r[3]);
     const std::string resolved = resolve_disc_path(g_game_root, path);
-    std::printf("[MP7 DVD path trace] convert path='%s' root='%s' resolved='%s' map_entries=%zu\\n",
+    std::fprintf(stderr, "[MP7 DVD path trace] convert path='%s' root='%s' resolved='%s' map_entries=%zu\\n",
                 path.c_str(), g_game_root.c_str(), resolved.c_str(), g_path_map.size());
+    std::fflush(stderr);
     if (resolved.empty()) {
-        std::printf("[MP7 DVD path trace] convert result=-1\\n");
+        std::fprintf(stderr, "[MP7 DVD path trace] convert result=-1\\n");
+        std::fflush(stderr);
         ctx->r[3] = (uint32_t)-1;
         return;
     }
     for (size_t i = 0; i < g_dvd_entries.size(); ++i) {
         if (g_dvd_entries[i] == path) {
             ctx->r[3] = (uint32_t)(i + 1);
-            std::printf("[MP7 DVD path trace] convert result=%u\\n", ctx->r[3]);
+            std::fprintf(stderr, "[MP7 DVD path trace] convert result=%u\\n", ctx->r[3]);
+            std::fflush(stderr);
             return;
         }
     }
     g_dvd_entries.push_back(path);
     ctx->r[3] = (uint32_t)g_dvd_entries.size();
-    std::printf("[MP7 DVD path trace] convert result=%u\\n", ctx->r[3]);
+    std::fprintf(stderr, "[MP7 DVD path trace] convert result=%u\\n", ctx->r[3]);
+    std::fflush(stderr);
 }
 ]=])
     string(FIND "${_mp7_os_funcs}" "${_mp7_convert_old}" _mp7_convert_old_pos)
@@ -161,8 +165,9 @@ void set_game_root(const std::string& path) {
     const std::string probe = resolve_disc_path(path, "/sound/MP7_SND.msm");
     std::error_code probe_error;
     const bool exists = !probe.empty() && std::filesystem::is_regular_file(probe, probe_error);
-    std::printf("[MP7 DVD path trace] root='%s' map_entries=%zu probe='/sound/MP7_SND.msm' resolved='%s' exists=%d\\n",
+    std::fprintf(stderr, "[MP7 DVD path trace] root='%s' map_entries=%zu probe='/sound/MP7_SND.msm' resolved='%s' exists=%d\\n",
                 path.c_str(), g_path_map.size(), probe.c_str(), exists ? 1 : 0);
+    std::fflush(stderr);
 }
 ]=])
     string(FIND "${_mp7_os_funcs}" "${_mp7_root_old}" _mp7_root_old_pos)
