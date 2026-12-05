@@ -79,4 +79,35 @@ if(MP7_STARTUP_TRACE)
     string(SUBSTRING "${_mp7_fst_lookup_trace_output}" ${_mp7_fst_lookup_path_start} -1 MP7_PATH_LOOKUP_TRACE_SOURCE)
     string(STRIP "${MP7_PATH_LOOKUP_TRACE_SOURCE}" MP7_PATH_LOOKUP_TRACE_SOURCE)
     message(STATUS "${_mp7_fst_lookup_trace_output}")
+
+    # DVDInit is the routine that calls __DVDFSInit and populates the globals
+    # consumed by the native FST path walker. Trace both levels so the next
+    # runtime log proves whether the real guest initialization now runs.
+    foreach(_mp7_dvd_init_function IN ITEMS "func_800A9D70" "__DVDFSInit")
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" "${_mp7_instrumenter}"
+                --source-dir "${MP7_RECOMP_DIR}"
+                --function "${_mp7_dvd_init_function}"
+            RESULT_VARIABLE _mp7_dvd_init_trace_result
+            OUTPUT_VARIABLE _mp7_dvd_init_trace_output
+            ERROR_VARIABLE _mp7_dvd_init_trace_error
+        )
+        if(NOT _mp7_dvd_init_trace_result EQUAL 0)
+            message(FATAL_ERROR
+                "Could not instrument ${_mp7_dvd_init_function}: ${_mp7_dvd_init_trace_output}${_mp7_dvd_init_trace_error}")
+        endif()
+        string(FIND "${_mp7_dvd_init_trace_output}" "SOURCE_PATH=" _mp7_dvd_init_path_start)
+        if(_mp7_dvd_init_path_start LESS 0)
+            message(FATAL_ERROR
+                "DVD init instrumenter did not report its source path: ${_mp7_dvd_init_trace_output}")
+        endif()
+        math(EXPR _mp7_dvd_init_path_start "${_mp7_dvd_init_path_start} + 12")
+        string(SUBSTRING "${_mp7_dvd_init_trace_output}" ${_mp7_dvd_init_path_start} -1 _mp7_dvd_init_source)
+        string(STRIP "${_mp7_dvd_init_source}" _mp7_dvd_init_source)
+        if(NOT _mp7_dvd_init_source STREQUAL MP7_PARSER_TRACE_SOURCE)
+            message(FATAL_ERROR
+                "${_mp7_dvd_init_function} is in a separate generated file; add its source to the diagnostic object set.")
+        endif()
+        message(STATUS "${_mp7_dvd_init_trace_output}")
+    endforeach()
 endif()
