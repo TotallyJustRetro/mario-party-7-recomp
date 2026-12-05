@@ -34,4 +34,24 @@ if(MP7_STARTUP_TRACE)
     mp7_instrument_generated("recomp_0000.cpp" "fn_8000ad94" MP7_STARTUP_TRACE_SOURCE)
     mp7_instrument_generated("recomp_0005.cpp" "fn_80041e80" MP7_PARENT_TRACE_SOURCE)
     mp7_instrument_generated("recomp_0036.cpp" "fn_80147084" MP7_RESOURCE_TRACE_SOURCE)
+
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${_mp7_instrumenter}"
+            --source-dir "${MP7_RECOMP_DIR}"
+            --function fn_800a94cc
+            --log-cstr-reg 3
+        RESULT_VARIABLE _mp7_parser_trace_result
+        OUTPUT_VARIABLE _mp7_parser_trace_output
+        ERROR_VARIABLE _mp7_parser_trace_error
+    )
+    if(NOT _mp7_parser_trace_result EQUAL 0)
+        message(FATAL_ERROR
+            "Could not instrument fn_800a94cc: ${_mp7_parser_trace_output}${_mp7_parser_trace_error}")
+    endif()
+    string(REGEX MATCH "SOURCE_PATH=([^\\r\\n]+)" _mp7_parser_path_match "${_mp7_parser_trace_output}")
+    if(NOT _mp7_parser_path_match)
+        message(FATAL_ERROR "Parser instrumenter did not report its source path: ${_mp7_parser_trace_output}")
+    endif()
+    set(MP7_PARSER_TRACE_SOURCE "${CMAKE_MATCH_1}")
+    message(STATUS "${_mp7_parser_trace_output}")
 endif()
