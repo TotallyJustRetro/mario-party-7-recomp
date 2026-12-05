@@ -82,7 +82,7 @@ jobs:
           $result = Join-Path $env:GITHUB_WORKSPACE "thread-wait-caller-inspection.txt"
           "Trace from SelectThread LR 0x800A5A78: caller LR 0x80072530" | Set-Content -LiteralPath $result -Encoding utf8
 
-          foreach ($name in @("fn_80072374", "fn_800a5818", "fn_800a5c10", "fn_800ace10", "func_8003D9F4", "fn_80041c68", "fn_8000b820", "fn_80041e80", "fn_800a4c6c", "fn_800a2bb0", "fn_800a5390", "fn_80072d5c", "fn_80072564")) {
+          foreach ($name in @("fn_80072374", "fn_800a5818", "fn_800a5c10", "fn_800ace10", "func_8003D9F4", "fn_80041c68", "fn_8000b820", "fn_80041e80", "fn_800a4c6c", "fn_800a2bb0", "fn_800a5390", "fn_80072d5c", "fn_80072564", "fn_80147084", "func_80147084", "fn_800a4254", "fn_80145b88", "fn_8000ba08", "fn_800593b0")) {
             "" | Add-Content -LiteralPath $result
             "===== FUNCTION $name =====" | Add-Content -LiteralPath $result
             $pattern = "^void $name\(PPCContext\* ctx, Memory\* mem\) \{"
@@ -107,7 +107,7 @@ jobs:
 
           "" | Add-Content -LiteralPath $result
           "===== CALL REFERENCES TO THESE FUNCTIONS =====" | Add-Content -LiteralPath $result
-          foreach ($needle in @("fn_80072374(ctx, mem)", "fn_800a5818(ctx, mem)", "fn_800a5c10(ctx, mem)", "fn_800ace10(ctx, mem)", "func_8003D9F4(ctx, mem)", "fn_80041c68(ctx, mem)", "fn_8000b820(ctx, mem)", "fn_80041e80(ctx, mem)", "fn_800a4c6c(ctx, mem)", "fn_800a2bb0(ctx, mem)", "fn_800a5390(ctx, mem)", "fn_80072d5c(ctx, mem)", "fn_80072564(ctx, mem)")) {
+          foreach ($needle in @("fn_80072374(ctx, mem)", "fn_800a5818(ctx, mem)", "fn_800a5c10(ctx, mem)", "fn_800ace10(ctx, mem)", "func_8003D9F4(ctx, mem)", "fn_80041c68(ctx, mem)", "fn_8000b820(ctx, mem)", "fn_80041e80(ctx, mem)", "fn_800a4c6c(ctx, mem)", "fn_800a2bb0(ctx, mem)", "fn_800a5390(ctx, mem)", "fn_80072d5c(ctx, mem)", "fn_80072564(ctx, mem)", "fn_80147084(ctx, mem)", "func_80147084(ctx, mem)", "fn_800a4254(ctx, mem)", "fn_80145b88(ctx, mem)", "fn_8000ba08(ctx, mem)", "fn_800593b0(ctx, mem)")) {
             "" | Add-Content -LiteralPath $result
             "----- $needle -----" | Add-Content -LiteralPath $result
             $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 8,8)
@@ -119,6 +119,20 @@ jobs:
               "---" | Add-Content -LiteralPath $result
             }
             if ($hits.Count -eq 0) { "No direct C++ call reference." | Add-Content -LiteralPath $result }
+          }
+
+          # Capture the complete main-startup caller that creates the worker, not just local call sites.
+          $mainFile = Join-Path $generated "recomp_0000.cpp"
+          $mainLines = Get-Content -LiteralPath $mainFile
+          $mainHit = Select-String -LiteralPath $mainFile -SimpleMatch "0x8000AE6C" | Select-Object -First 1
+          if ($mainHit) {
+            $start = $mainHit.LineNumber - 1
+            while ($start -gt 0 -and $mainLines[$start] -notmatch '^void (?:fn|func)_') { $start-- }
+            $end = $start + 1
+            while ($end -lt $mainLines.Length -and $mainLines[$end] -notmatch '^// ---- (?:fn|func)_') { $end++ }
+            "" | Add-Content -LiteralPath $result
+            "===== COMPLETE MAIN STARTUP CALLER =====" | Add-Content -LiteralPath $result
+            for ($i = $start; $i -lt $end; $i++) { "$($i + 1): $($mainLines[$i])" | Add-Content -LiteralPath $result }
           }
 
           Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
