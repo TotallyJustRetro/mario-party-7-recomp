@@ -43,7 +43,7 @@ jobs:
           $result = Join-Path $env:GITHUB_WORKSPACE "interrupt-context-helper-inspection.txt"
           "VI handler: fn_800acb9c; inspect registered callbacks 0x8007234C and 0x80005F18 for r30 preservation" | Set-Content -LiteralPath $result -Encoding utf8
 
-          foreach ($name in @("fn_800a5cfc", "func_800a5cfc", "fn_800f4c5c", "func_800f4c5c", "fn_800f4c38", "func_800f4c38", "fn_800c89e0", "func_800c89e0", "func_800AE8C8", "fn_800aed24", "func_800AEB08", "fn_800ace10", "fn_800ace18", "fn_800ace54", "fn_800ace5c", "fn_8007234c", "func_8007234c", "fn_80005f18", "func_80005f18", "OSSetCurrentContext", "OSClearContext")) {
+          foreach ($name in @("fn_800a5cfc", "func_800a5cfc", "fn_800f4c5c", "func_800f4c5c", "fn_800f4c38", "func_800f4c38", "fn_800c89e0", "func_800c89e0", "func_800AE8C8", "fn_800aed24", "func_800AEB08", "fn_800ace10", "fn_800ace18", "fn_800ace54", "fn_800ace5c", "fn_8007234c", "func_8007234c", "fn_80005f18", "func_80005f18", "fn_800b0fb4", "fn_800b02bc", "OSSetCurrentContext", "OSClearContext")) {
             "" | Add-Content -LiteralPath $result
             "===== Function $name =====" | Add-Content -LiteralPath $result
             $pattern = "void " + $name + "(PPCContext* ctx, Memory* mem)"
@@ -56,7 +56,9 @@ jobs:
               "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
               $source = Get-Content -LiteralPath $hit.Path
               $start = $hit.LineNumber - 1
-              $limit = [Math]::Min($source.Length - 1, $start + 500)
+              $contextLines = 500
+              if ($name -eq "fn_80005f18" -or $name -eq "func_80005f18") { $contextLines = 1400 }
+              $limit = [Math]::Min($source.Length - 1, $start + $contextLines)
               for ($i = $start; $i -le $limit; $i++) {
                 if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
                 "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
@@ -85,6 +87,26 @@ jobs:
               "---" | Add-Content -LiteralPath $result
             }
             if ($hits.Count -eq 0) { "No call sites found." | Add-Content -LiteralPath $result }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== PowerPC GPR save/restore helpers used by fn_80005f18 =====" | Add-Content -LiteralPath $result
+          foreach ($name in @("_savegpr_25", "_restgpr_25")) {
+            "----- $name -----" | Add-Content -LiteralPath $result
+            $pattern = "void " + $name + "(PPCContext* ctx, Memory* mem)"
+            $hits = @($files | Select-String -SimpleMatch -Pattern $pattern)
+            foreach ($hit in $hits | Select-Object -First 8) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = $hit.LineNumber - 1
+              $limit = [Math]::Min($source.Length - 1, $start + 220)
+              for ($i = $start; $i -le $limit; $i++) {
+                if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func|_save|_rest)') { break }
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No generated definition found." | Add-Content -LiteralPath $result }
           }
 
           foreach ($name in @("OSSetCurrentContext", "OSClearContext")) {
