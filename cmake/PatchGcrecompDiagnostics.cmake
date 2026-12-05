@@ -322,16 +322,16 @@ void switch_to(GThread* next) {
     const uint32_t previous_addr = s.cur ? s.cur->addr : 0;
     std::fprintf(stderr,
                  "[MP7 scheduler audit] switch from=0x%08X to=0x%08X threads=%zu "
-                 "next_main=%u next_waiting=%u next_exited=%u next_suspended=%u "
-                 "next_priority=%d next_func=0x%08X next_arg=0x%08X "
-                 "guest_fn=0x%08X guest_lr=0x%08X\\n",
+                 "next_main=%u next_waiting=%u next_exited=%u next_seq=%llu "
+                 "next_func=0x%08X next_arg=0x%08X next_sp=0x%08X "
+                 "next_r2=0x%08X next_r13=0x%08X guest_fn=0x%08X guest_lr=0x%08X\n",
                  previous_addr, next ? next->addr : 0, s.threads.size(),
                  next && next->is_main ? 1u : 0u,
                  next && next->waiting ? 1u : 0u,
                  next && next->exited ? 1u : 0u,
-                 next ? static_cast<uint32_t>(s.mem->read32(next->addr + thread_off::SUSPEND_COUNT)) : 0u,
-                 next ? static_cast<int>(s.mem->read32(next->addr + thread_off::PRIORITY)) : 0,
+                 next ? static_cast<unsigned long long>(next->seq) : 0ull,
                  next ? next->func : 0u, next ? next->arg : 0u,
+                 next ? next->sp : 0u, next ? next->r2 : 0u, next ? next->r13 : 0u,
                  last_guest_function(), last_guest_context() ? last_guest_context()->lr : 0u);
     std::fflush(stderr);
     s.cur = next;]=])
