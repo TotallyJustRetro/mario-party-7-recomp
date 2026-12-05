@@ -151,6 +151,21 @@ jobs:
             if ($hits.Count -eq 0) { "No references found." | Add-Content -LiteralPath $result }
           }
 
+          "" | Add-Content -LiteralPath $result
+          "===== Generated declarations and macro routing for context APIs =====" | Add-Content -LiteralPath $result
+          foreach ($name in @("recomp_common.h", "recomp_funcs.h", "recomp_register.cpp")) {
+            $path = Join-Path $generated $name
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            "----- $name -----" | Add-Content -LiteralPath $result
+            $hits = @(Select-String -LiteralPath $path -Pattern "OSSetCurrentContext|OSClearContext|CALL_INDIRECT|800ACB9C|800A0148" -Context 5,10)
+            foreach ($hit in $hits | Select-Object -First 80) {
+              "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
           foreach ($name in @("recomp_register.cpp", "recomp_funcs.h", "recomp_common.h")) {
             $path = Join-Path $generated $name
             if (Test-Path -LiteralPath $path) {
