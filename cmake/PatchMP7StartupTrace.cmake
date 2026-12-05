@@ -56,4 +56,27 @@ if(MP7_STARTUP_TRACE)
     string(SUBSTRING "${_mp7_parser_trace_output}" ${_mp7_parser_path_start} -1 MP7_PARSER_TRACE_SOURCE)
     string(STRIP "${MP7_PARSER_TRACE_SOURCE}" MP7_PARSER_TRACE_SOURCE)
     message(STATUS "${_mp7_parser_trace_output}")
+
+    # Trace the real path-walking routine behind the tiny 0x800A94CC entry stub.
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}" "${_mp7_instrumenter}"
+            --source-dir "${MP7_RECOMP_DIR}"
+            --function fn_800a94d4
+            --log-cstr-reg 3
+        RESULT_VARIABLE _mp7_fst_lookup_trace_result
+        OUTPUT_VARIABLE _mp7_fst_lookup_trace_output
+        ERROR_VARIABLE _mp7_fst_lookup_trace_error
+    )
+    if(NOT _mp7_fst_lookup_trace_result EQUAL 0)
+        message(FATAL_ERROR
+            "Could not instrument fn_800a94d4: ${_mp7_fst_lookup_trace_output}${_mp7_fst_lookup_trace_error}")
+    endif()
+    string(FIND "${_mp7_fst_lookup_trace_output}" "SOURCE_PATH=" _mp7_fst_lookup_path_start)
+    if(_mp7_fst_lookup_path_start LESS 0)
+        message(FATAL_ERROR "FST lookup instrumenter did not report its source path: ${_mp7_fst_lookup_trace_output}")
+    endif()
+    math(EXPR _mp7_fst_lookup_path_start "${_mp7_fst_lookup_path_start} + 12")
+    string(SUBSTRING "${_mp7_fst_lookup_trace_output}" ${_mp7_fst_lookup_path_start} -1 MP7_PATH_LOOKUP_TRACE_SOURCE)
+    string(STRIP "${MP7_PATH_LOOKUP_TRACE_SOURCE}" MP7_PATH_LOOKUP_TRACE_SOURCE)
+    message(STATUS "${_mp7_fst_lookup_trace_output}")
 endif()
