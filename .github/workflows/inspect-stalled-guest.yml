@@ -168,6 +168,61 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Find direct guest scheduler and context-restore callers
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "scheduler-context-callsites.txt"
+          "Direct call sites for SelectThread, __OSReschedule, OSLoadContext, and OSSaveContext" | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($needle in @("SelectThread(ctx, mem)", "__OSReschedule(ctx, mem)", "OSLoadContext(ctx, mem)", "OSSaveContext(ctx, mem)")) {
+            "" | Add-Content -LiteralPath $result
+            "===== $needle =====" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 14,12)
+            if ($hits.Count -eq 0) {
+              "No direct C++ call-site match." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 100) {
+              $source = Get-Content -LiteralPath $hit.Path
+              $signature = "Containing function: not found"
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 2500; $i--) {
+                if ($source[$i] -match '^void (?:fn|func|OS|SelectThread|__OS)[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $signature = "Containing function: " + $source[$i].Trim()
+                  break
+                }
+              }
+              "" | Add-Content -LiteralPath $result
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $signature | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== Lookup table routing =====" | Add-Content -LiteralPath $result
+          foreach ($name in @("src/os/thread_funcs.cpp", "src/os/os_funcs.cpp")) {
+            $path = Join-Path $generated $name
+            if (Test-Path -LiteralPath $path) {
+              "----- $name -----" | Add-Content -LiteralPath $result
+              Select-String -LiteralPath $path -Pattern "lookup_os_func|lookup_thread_func|__OSReschedule|OSLoadContext|SelectThread" -Context 2,3 |
+                ForEach-Object { $_.Line; $_.Context.PostContext } | Add-Content -LiteralPath $result
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload scheduler/context call-site inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: scheduler-context-callsite-inspection
+          path: scheduler-context-callsites.txt
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Inspect interrupt context helpers and call sites
         shell: powershell
         run: |
