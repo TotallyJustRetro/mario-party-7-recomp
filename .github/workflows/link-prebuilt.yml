@@ -349,6 +349,7 @@ jobs:
           }
           [System.IO.File]::AppendAllText($env:GITHUB_ENV, ("SDL2_DIR=" + (Join-Path $packageRoot "cmake") + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
 
+      # Startup trace v2: escaped C++ newlines are preserved by the CMake patch.
       - name: Configure final executable link
         shell: powershell
         run: |
@@ -382,7 +383,7 @@ jobs:
       - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
-          name: CruiseNavigator-startup-trace-windows
+          name: CruiseNavigator-startup-trace-fixed-windows
           path: dist/
           if-no-files-found: error
           retention-days: 7
