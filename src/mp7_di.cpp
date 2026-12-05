@@ -202,18 +202,28 @@ void execute_command(Memory* mem) {
         }
         break;
 
-    case 0x12: // DVDLowInquiry
+    case 0x12: { // DVDLowInquiry
         if (dma && d.dilength >= 12) {
+            // Dolphin's DI implementation supplies the three inquiry words
+            // below, then completes the entire requested DMA length. MP7 asks
+            // for 0x20 bytes; reporting only the 12 payload bytes leaves
+            // DILENGTH nonzero and the guest's DVD state machine waiting.
             constexpr std::array<uint8_t, 12> inquiry{
                 0x00, 0x00, 0x00, 0x02, 0x20, 0x06, 0x05, 0x26,
                 0x41, 0x00, 0x00, 0x00
             };
+            const uint32_t cached_destination = Memory::MAIN_RAM_BASE + d.dimar;
             for (uint32_t i = 0; i < inquiry.size(); ++i)
-                mem->write8(d.dimar + i, inquiry[i]);
-            transferred = static_cast<uint32_t>(inquiry.size());
+                mem->write8(cached_destination + i, inquiry[i]);
+
+            // The remaining bytes in the inquiry DMA buffer are not part of
+            // the defined 12-byte payload, but the device transfer itself
+            // completes the full programmed DILENGTH.
+            transferred = d.dilength;
             success = true;
         }
         break;
+    }
 
     case 0xE0: { // DVDLowRequestError (immediate-data result)
         const uint32_t drive_state = is_disc_mounted() ? d.drive_state : 2u;
