@@ -183,6 +183,7 @@ jobs:
             if (-not (Test-Path -LiteralPath (Join-Path $generated $name))) { throw "Missing generated source: $name" }
           }
 
+      # Re-run the Windows linker against the latest scheduler HLE mappings.
       - name: Locate stalled guest function in generated sources
         shell: powershell
         run: |
