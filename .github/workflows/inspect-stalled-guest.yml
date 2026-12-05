@@ -43,7 +43,7 @@ jobs:
           $result = Join-Path $env:GITHUB_WORKSPACE "interrupt-context-helper-inspection.txt"
           "VI handler: fn_800acb9c; trace r30 across fn_800aed24, func_800AEB08, and callback at 0x800ACC78" | Set-Content -LiteralPath $result -Encoding utf8
 
-          foreach ($name in @("fn_800a5cfc", "func_800a5cfc", "fn_800f4c5c", "func_800f4c5c", "fn_800f4c38", "func_800f4c38", "fn_800c89e0", "func_800c89e0", "func_800AE8C8", "fn_800aed24", "func_800AEB08", "OSSetCurrentContext", "OSClearContext")) {
+          foreach ($name in @("fn_800a5cfc", "func_800a5cfc", "fn_800f4c5c", "func_800f4c5c", "fn_800f4c38", "func_800f4c38", "fn_800c89e0", "func_800c89e0", "func_800AE8C8", "fn_800aed24", "func_800AEB08", "fn_800ace10", "fn_800ace18", "fn_800ace54", "fn_800ace5c", "OSSetCurrentContext", "OSClearContext")) {
             "" | Add-Content -LiteralPath $result
             "===== Function $name =====" | Add-Content -LiteralPath $result
             $pattern = "void " + $name + "(PPCContext* ctx, Memory* mem)"
@@ -63,6 +63,28 @@ jobs:
               }
               "---" | Add-Content -LiteralPath $result
             }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== Call sites that register VI callback pointers =====" | Add-Content -LiteralPath $result
+          foreach ($target in @("fn_800ace10(ctx, mem)", "fn_800ace18(ctx, mem)", "fn_800ace54(ctx, mem)", "fn_800ace5c(ctx, mem)")) {
+            "----- $target -----" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $target -Context 36,28)
+            foreach ($hit in $hits | Select-Object -First 40) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              for ($i = $hit.LineNumber - 2; $i -ge 0 -and $i -ge $hit.LineNumber - 2000; $i--) {
+                if ($source[$i] -match '^void (?:fn|func)_[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                  break
+                }
+              }
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No call sites found." | Add-Content -LiteralPath $result }
           }
 
           foreach ($name in @("OSSetCurrentContext", "OSClearContext")) {
