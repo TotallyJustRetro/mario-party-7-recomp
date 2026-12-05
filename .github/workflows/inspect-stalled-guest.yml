@@ -41,9 +41,9 @@ jobs:
           $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
           $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
           $result = Join-Path $env:GITHUB_WORKSPACE "interrupt-context-helper-inspection.txt"
-          "VI handler: fn_800acb9c; final OSSetCurrentContext call returns at 0x800ACDFC" | Set-Content -LiteralPath $result -Encoding utf8
+          "VI handler: fn_800acb9c; trace r30 across fn_800aed24, func_800AEB08, and callback at 0x800ACC78" | Set-Content -LiteralPath $result -Encoding utf8
 
-          foreach ($name in @("fn_800a5cfc", "func_800a5cfc", "fn_800f4c5c", "func_800f4c5c", "fn_800f4c38", "func_800f4c38", "fn_800c89e0", "func_800c89e0", "func_800AE8C8", "fn_800aed24", "OSSetCurrentContext", "OSClearContext")) {
+          foreach ($name in @("fn_800a5cfc", "func_800a5cfc", "fn_800f4c5c", "func_800f4c5c", "fn_800f4c38", "func_800f4c38", "fn_800c89e0", "func_800c89e0", "func_800AE8C8", "fn_800aed24", "func_800AEB08", "OSSetCurrentContext", "OSClearContext")) {
             "" | Add-Content -LiteralPath $result
             "===== Function $name =====" | Add-Content -LiteralPath $result
             $pattern = "void " + $name + "(PPCContext* ctx, Memory* mem)"
