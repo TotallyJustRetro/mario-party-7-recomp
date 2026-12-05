@@ -74,6 +74,63 @@ jobs:
           }
           Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
+      - name: Inspect thread-wait caller at 0x80072530
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -Path $generated -Recurse -File -Include "*.cpp", "*.h"
+          $result = Join-Path $env:GITHUB_WORKSPACE "thread-wait-caller-inspection.txt"
+          "Trace from SelectThread LR 0x800A5A78: caller LR 0x80072530" | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($name in @("fn_80072374", "fn_800a5818", "fn_800a5c10", "fn_800ace10")) {
+            "" | Add-Content -LiteralPath $result
+            "===== FUNCTION $name =====" | Add-Content -LiteralPath $result
+            $pattern = "^void $name\(PPCContext\* ctx, Memory\* mem\) \{"
+            $definition = $null
+            foreach ($file in $files) {
+              $definition = Select-String -LiteralPath $file.FullName -Pattern $pattern | Select-Object -First 1
+              if ($definition) { break }
+            }
+            if (-not $definition) {
+              "Definition not found." | Add-Content -LiteralPath $result
+              continue
+            }
+            "$($definition.Path):$($definition.LineNumber)" | Add-Content -LiteralPath $result
+            $source = Get-Content -LiteralPath $definition.Path
+            $start = $definition.LineNumber - 1
+            $limit = [Math]::Min($source.Length - 1, $start + 1700)
+            for ($i = $start; $i -le $limit; $i++) {
+              "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func|OS)[A-Za-z0-9_]+ @') { break }
+            }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== CALL REFERENCES TO THESE FUNCTIONS =====" | Add-Content -LiteralPath $result
+          foreach ($needle in @("fn_80072374(ctx, mem)", "fn_800a5818(ctx, mem)", "fn_800a5c10(ctx, mem)", "fn_800ace10(ctx, mem)")) {
+            "" | Add-Content -LiteralPath $result
+            "----- $needle -----" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 8,8)
+            foreach ($hit in $hits | Select-Object -First 50) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No direct C++ call reference." | Add-Content -LiteralPath $result }
+          }
+
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload thread-wait caller inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: thread-wait-caller-inspection
+          path: thread-wait-caller-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload address lookup
         uses: actions/upload-artifact@v4
         with:
