@@ -100,6 +100,8 @@ set(MP7_GROUP_MANIFEST "" CACHE FILEPATH
 set(MP7_EXTERNAL_GAME_OBJECTS_DIR "" CACHE PATH
     "Directory containing precompiled generated game .obj files for the final link")
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchMP7StartupTrace.cmake")
+
 if(MP7_BUILD_GROUP AND MP7_EXTERNAL_GAME_OBJECTS_DIR)
     message(FATAL_ERROR "MP7_BUILD_GROUP and MP7_EXTERNAL_GAME_OBJECTS_DIR are mutually exclusive.")
 endif()
@@ -135,6 +137,23 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
             "No prebuilt game object files found under '${MP7_EXTERNAL_GAME_OBJECTS_DIR}'.")
     endif()
     set(MP7_GAME_OBJECTS ${MP7_PREBUILT_GAME_OBJECTS})
+    if(MP7_STARTUP_TRACE)
+        # Replace exactly one stale prebuilt object with the checkpoint-instrumented source.
+        list(FILTER MP7_PREBUILT_GAME_OBJECTS EXCLUDE REGEX "recomp_0000\\.cpp\\.obj$")
+        set(MP7_GAME_OBJECTS ${MP7_PREBUILT_GAME_OBJECTS})
+        add_library(mp7_startup_trace OBJECT "${MP7_STARTUP_TRACE_SOURCE}")
+        target_include_directories(mp7_startup_trace PRIVATE
+            "${MP7_RECOMP_DIR}"
+            "${gcrecomp_SOURCE_DIR}/include")
+        set_property(TARGET mp7_startup_trace PROPERTY CXX_SCAN_FOR_MODULES OFF)
+        if(MSVC)
+            target_compile_options(mp7_startup_trace PRIVATE /W0 /bigobj)
+        else()
+            target_compile_options(mp7_startup_trace PRIVATE
+                -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
+        endif()
+        list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_startup_trace>)
+    endif()
 else()
     add_library(mp7_recompiled_game OBJECT ${MP7_SELECTED_GAME_SOURCES})
     target_include_directories(mp7_recompiled_game PRIVATE
