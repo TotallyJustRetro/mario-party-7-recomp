@@ -150,7 +150,12 @@ if(MP7_STARTUP_TRACE)
     # Some related functions are split across source files, so do not assume
     # they share recomp_0036.cpp with fn_80147084.
     set(MP7_EXTRA_TRACE_SOURCES)
-    foreach(_mp7_followup_function IN ITEMS "fn_80147774" "fn_80147784" "fn_801477b4" "fn_800a9c34" "fn_800a9c3c")
+    foreach(_mp7_followup_function IN ITEMS
+        "fn_80147774" "fn_80147784" "fn_801477b4" "fn_800a9c34" "fn_800a9c3c"
+        # The latest runtime now passes DVD inquiry and sector reads. Trace the
+        # next device/audio initialization path where the guest stops.
+        "fn_800b2140" "fn_8009e3a0" "fn_800b2004" "fn_800b1f10"
+        "fn_800ac190" "fn_800ac22c" "fn_800abf04")
         mp7_instrument_discovered("${_mp7_followup_function}" _mp7_followup_source)
         list(APPEND MP7_EXTRA_TRACE_SOURCES "${_mp7_followup_source}")
     endforeach()
