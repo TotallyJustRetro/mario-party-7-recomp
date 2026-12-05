@@ -12,7 +12,11 @@ if(MP7_STARTUP_TRACE)
         set(_mp7_discovered_instrument_args
             --source-dir "${MP7_RECOMP_DIR}"
             --function "${_function_name}")
-        if("${_function_name}" STREQUAL "fn_80147774")
+        if("${_function_name}" STREQUAL "fn_80147774" OR
+           "${_function_name}" STREQUAL "fn_800aadd4" OR
+           "${_function_name}" STREQUAL "__DVDInterruptHandler")
+            # These functions dispatch guest callbacks through function pointers.
+            # Logging the resolved targets tells us which DVD stage actually runs.
             list(APPEND _mp7_discovered_instrument_args --log-indirect)
         endif()
         execute_process(
@@ -151,7 +155,22 @@ if(MP7_STARTUP_TRACE)
         list(APPEND MP7_EXTRA_TRACE_SOURCES "${_mp7_followup_source}")
     endforeach()
 
-    # Inspect both ends of the repeated callback path seen after DVDInit.
+    # Inspect the native DVD command lifecycle. The queue starter dispatches
+    # callbacks indirectly; the DI setup routine writes the low-level hardware
+    # registers; the registered interrupt handler completes the command.
+    foreach(_mp7_dvd_function IN ITEMS
+        "__DVDInterruptHandler"
+        "fn_800ab968"
+        "fn_800aadd4"
+        "fn_800aade0"
+        "fn_800a8a38"
+        "fn_800a8bc8"
+        "fn_800ab334")
+        mp7_instrument_discovered("${_mp7_dvd_function}" _mp7_dvd_source)
+        list(APPEND MP7_EXTRA_TRACE_SOURCES "${_mp7_dvd_source}")
+    endforeach()
+
+    # Preserve the scheduler callback traces from the previous investigation.
     mp7_instrument_discovered("fn_8007234c" MP7_CALLBACK_TRACE_SOURCE)
     mp7_instrument_discovered("fn_800acbb0" MP7_DVD_IRQ_TRACE_SOURCE)
     list(APPEND MP7_EXTRA_TRACE_SOURCES
