@@ -7,6 +7,31 @@ if(MP7_STARTUP_TRACE)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(_mp7_instrumenter "${CMAKE_CURRENT_SOURCE_DIR}/tools/instrument_generated_function.py")
 
+
+    function(mp7_instrument_discovered _function_name _output_variable)
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" "${_mp7_instrumenter}"
+                --source-dir "${MP7_RECOMP_DIR}"
+                --function "${_function_name}"
+            RESULT_VARIABLE _discovered_result
+            OUTPUT_VARIABLE _discovered_output
+            ERROR_VARIABLE _discovered_error
+        )
+        if(NOT _discovered_result EQUAL 0)
+            message(FATAL_ERROR
+                "Could not instrument ${_function_name}: ${_discovered_output}${_discovered_error}")
+        endif()
+        string(FIND "${_discovered_output}" "SOURCE_PATH=" _discovered_path_start)
+        if(_discovered_path_start LESS 0)
+            message(FATAL_ERROR "Instrumenter did not report the source path for ${_function_name}: ${_discovered_output}")
+        endif()
+        math(EXPR _discovered_path_start "${_discovered_path_start} + 12")
+        string(SUBSTRING "${_discovered_output}" ${_discovered_path_start} -1 _discovered_source)
+        string(STRIP "${_discovered_source}" _discovered_source)
+        message(STATUS "${_discovered_output}")
+        set(${_output_variable} "${_discovered_source}" PARENT_SCOPE)
+    endfunction()
+
     function(mp7_instrument_generated _source_name _function_name _output_variable)
         set(_source_path "${MP7_RECOMP_DIR}/${_source_name}")
         if(NOT EXISTS "${_source_path}")
@@ -110,4 +135,19 @@ if(MP7_STARTUP_TRACE)
         endif()
         message(STATUS "${_mp7_dvd_init_trace_output}")
     endforeach()
+    # Trace the next resource-loader functions after the FST lookup succeeds.
+    # These live in the same generated translation unit as fn_80147084.
+    foreach(_mp7_followup_function IN ITEMS "fn_80147774" "fn_80147784" "fn_801477b4")
+        mp7_instrument_discovered("${_mp7_followup_function}" _mp7_followup_source)
+        if(NOT _mp7_followup_source STREQUAL MP7_RESOURCE_TRACE_SOURCE)
+            message(FATAL_ERROR
+                "${_mp7_followup_function} is not in the expected resource trace source; update the object set.")
+        endif()
+    endforeach()
+
+    # Inspect both ends of the repeated callback path seen after DVDInit.
+    # Their generated source files are added to the final link as extra objects.
+    mp7_instrument_discovered("fn_8007234c" MP7_CALLBACK_TRACE_SOURCE)
+    mp7_instrument_discovered("fn_800acbb0" MP7_DVD_IRQ_TRACE_SOURCE)
+
 endif()
