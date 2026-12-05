@@ -111,24 +111,70 @@ if(NOT _mp7_select_impl_source MATCHES "MP7_HLE_SELECT_THREAD_IMPL")
     endif()
     set(_mp7_select_impl_replacement [=[
 void os_select_thread(PPCContext* ctx, Memory* mem) {
-    // MP7_HLE_SELECT_THREAD_IMPL: route SDK selection through the host scheduler.
+    // MP7_HLE_SELECT_THREAD_IMPL: mirror the SDK's thread state into the host scheduler.
     static std::atomic<unsigned> audit_count{0};
     Op op(ctx, mem);
     State& s = S();
+
+    const uint32_t current = s.cur ? s.cur->addr : 0;
+    uint16_t guest_state = 0;
+    uint32_t guest_queue = 0;
+    if (current) {
+        guest_state = mem->read16(current + os::thread_off::STATE);
+        guest_queue = mem->read32(current + os::thread_off::QUEUE);
+    }
+
+    // The SDK's SelectThread clears __OSRescheduleEnable at r13-0x6E94 when
+    // the scheduler is enabled. If we leave it set, every later __OSReschedule
+    // repeats this same selection indefinitely.
+    uint32_t guest_scheduler_disable = 0;
+    uint32_t guest_reschedule_pending = 0;
+    if (ctx->r[13] >= 0x80000000u && ctx->r[13] < 0x81800000u) {
+        const uint32_t disable_addr = ctx->r[13] - 28352u;
+        const uint32_t pending_addr = ctx->r[13] - 28356u;
+        if (mem->translate(disable_addr) && mem->translate(pending_addr)) {
+            guest_scheduler_disable = mem->read32(disable_addr);
+            guest_reschedule_pending = mem->read32(pending_addr);
+            if (guest_scheduler_disable == 0) {
+                mem->write32(pending_addr, 0);
+            }
+        }
+    }
+
+    // Internal SDK wait-queue helpers (for example the routine at 0x800A5C10)
+    // update the OSThread TCB directly before calling SelectThread. Public HLE
+    // sleep/wakeup APIs update GThread themselves; this bridge covers the SDK
+    // paths that bypass those APIs.
+    const bool guest_waiting =
+        guest_state == os::OSThread::STATE_WAITING && guest_queue != 0;
+    if (s.cur && guest_scheduler_disable == 0 && s.scheduler_disabled == 0) {
+        if (guest_waiting) {
+            s.cur->waiting = true;
+        } else if (guest_state == os::OSThread::STATE_READY ||
+                   guest_state == os::OSThread::STATE_RUNNING) {
+            s.cur->waiting = false;
+        }
+    }
+
     const bool yield = ctx->r[3] != 0;
-    if (yield && s.cur) s.cur->seq = s.next_seq++;
+    if (yield && s.cur && !s.cur->waiting) s.cur->seq = s.next_seq++;
+
     if (audit_count.fetch_add(1, std::memory_order_relaxed) < 64) {
         std::fprintf(stderr,
                      "[MP7 scheduler HLE] SelectThread yield=%u current=0x%08X "
-                     "threads=%zu r1=0x%08X r13=0x%08X lr=0x%08X\n",
-                     yield ? 1u : 0u, s.cur ? s.cur->addr : 0, s.threads.size(),
-                     ctx->r[1], ctx->r[13], ctx->lr);
+                     "threads=%zu state=%u queue=0x%08X guest_disable=%u "
+                     "pending_before=%u waiting=%u irq_depth=%d host_disable=%d "
+                     "r1=0x%08X r13=0x%08X lr=0x%08X\n",
+                     yield ? 1u : 0u, current, s.threads.size(),
+                     guest_state, guest_queue, guest_scheduler_disable,
+                     guest_reschedule_pending, s.cur && s.cur->waiting ? 1u : 0u,
+                     s.irq_depth, s.scheduler_disabled, ctx->r[1], ctx->r[13], ctx->lr);
         std::fflush(stderr);
     }
     reschedule(op.lk);
 }
 
-void os_reschedule(PPCContext* ctx, Memory* mem) {]=])
+void os_reschedule(PPCContext* ctx, Memory* mem) {]=]
     string(REPLACE "${_mp7_select_impl_needle}" "${_mp7_select_impl_replacement}"
         _mp7_select_impl_source "${_mp7_select_impl_source}")
     file(WRITE "${_mp7_sched_impl}" "${_mp7_select_impl_source}")
