@@ -137,17 +137,21 @@ if(MP7_STARTUP_TRACE)
     endforeach()
     # Trace the next resource-loader functions after the FST lookup succeeds.
     # These live in the same generated translation unit as fn_80147084.
+    # Collect every generated translation unit touched by the follow-up probes.
+    # Some related functions are split across source files, so do not assume
+    # they share recomp_0036.cpp with fn_80147084.
+    set(MP7_EXTRA_TRACE_SOURCES)
     foreach(_mp7_followup_function IN ITEMS "fn_80147774" "fn_80147784" "fn_801477b4")
         mp7_instrument_discovered("${_mp7_followup_function}" _mp7_followup_source)
-        if(NOT _mp7_followup_source STREQUAL MP7_RESOURCE_TRACE_SOURCE)
-            message(FATAL_ERROR
-                "${_mp7_followup_function} is not in the expected resource trace source; update the object set.")
-        endif()
+        list(APPEND MP7_EXTRA_TRACE_SOURCES "${_mp7_followup_source}")
     endforeach()
 
     # Inspect both ends of the repeated callback path seen after DVDInit.
-    # Their generated source files are added to the final link as extra objects.
     mp7_instrument_discovered("fn_8007234c" MP7_CALLBACK_TRACE_SOURCE)
     mp7_instrument_discovered("fn_800acbb0" MP7_DVD_IRQ_TRACE_SOURCE)
+    list(APPEND MP7_EXTRA_TRACE_SOURCES
+        "${MP7_CALLBACK_TRACE_SOURCE}"
+        "${MP7_DVD_IRQ_TRACE_SOURCE}")
+    list(REMOVE_DUPLICATES MP7_EXTRA_TRACE_SOURCES)
 
 endif()
