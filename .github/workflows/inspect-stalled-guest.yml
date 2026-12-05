@@ -100,6 +100,74 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Inspect OSLoadContext and thread-context restore chain
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp"
+          $result = Join-Path $env:GITHUB_WORKSPACE "context-restore-inspection.txt"
+          "Inspecting context restore and the invalid r1/r13 state seen at 0x800ACE10" | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($name in @("OSLoadContext", "fn_800a4f44", "func_800A5108", "fn_80072374", "fn_800ace10", "fn_800ace18", "__OSReschedule", "OSCreateThread")) {
+            "" | Add-Content -LiteralPath $result
+            "===== Function $name =====" | Add-Content -LiteralPath $result
+            $pattern = "void " + $name + "(PPCContext* ctx, Memory* mem)"
+            $hits = @($files | Select-String -SimpleMatch -Pattern $pattern)
+            if ($hits.Count -eq 0) {
+              "No generated definition found." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 8) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = $hit.LineNumber - 1
+              $limit = [Math]::Min($source.Length - 1, $start + 900)
+              for ($i = $start; $i -le $limit; $i++) {
+                if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func|OS)[A-Za-z0-9_]+ @') { break }
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== All guest functions containing rfi =====" | Add-Content -LiteralPath $result
+          $rfiHits = @($files | Select-String -SimpleMatch -Pattern "rfi")
+          foreach ($hit in $rfiHits | Select-Object -First 80) {
+            "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+            $source = Get-Content -LiteralPath $hit.Path
+            for ($i = $hit.LineNumber - 2; $i -ge 0 -and $i -ge $hit.LineNumber - 1200; $i--) {
+              if ($source[$i] -match '^void (?:fn|func|OS)[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                ("Containing function: " + $source[$i].Trim()) | Add-Content -LiteralPath $result
+                break
+              }
+            }
+          }
+          if ($rfiHits.Count -eq 0) { "No rfi instruction found in generated C++." | Add-Content -LiteralPath $result }
+
+          "" | Add-Content -LiteralPath $result
+          "===== Context restore and scheduler symbol registrations =====" | Add-Content -LiteralPath $result
+          $register = Join-Path $generated "recomp_register.cpp"
+          $symbolFiles = @($register, (Join-Path $generated "recomp_funcs.h"), (Join-Path $generated "recomp_common.h"))
+          foreach ($symbolFile in $symbolFiles) {
+            if (-not (Test-Path -LiteralPath $symbolFile)) { continue }
+            "----- $([System.IO.Path]::GetFileName($symbolFile)) -----" | Add-Content -LiteralPath $result
+            $hits = @(Select-String -LiteralPath $symbolFile -Pattern "OSLoadContext|OSSetCurrentContext|OSClearContext|__OSReschedule|OSCreateThread|800A4F44|800A5108|80072374|800ACE10")
+            foreach ($hit in $hits | Select-Object -First 120) {
+              "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+            }
+          }
+
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload context restore inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: context-restore-inspection
+          path: context-restore-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Inspect interrupt context helpers and call sites
         shell: powershell
         run: |
