@@ -1,4 +1,5 @@
 name: Link Cruise Navigator from existing object artifacts
+# Keep this workflow in sync with the expanded MP7 DVD command tracing build.
 
 on:
   pull_request:
