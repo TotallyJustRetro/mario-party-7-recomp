@@ -85,7 +85,7 @@ jobs:
           $result = Join-Path $env:GITHUB_WORKSPACE "thread-wait-caller-inspection.txt"
           "Trace from SelectThread LR 0x800A5A78: caller LR 0x80072530" | Set-Content -LiteralPath $result -Encoding utf8
 
-          foreach ($name in @("fn_80072374", "fn_800a5818", "fn_800a5c10", "fn_800ace10", "func_8003D9F4", "fn_80041c68", "fn_8000b820", "fn_80041e80", "fn_800a4c6c", "fn_800a2bb0", "fn_800a5390", "fn_80072d5c", "fn_80072564", "fn_80147084", "func_80147084", "fn_800a4254", "fn_80145b88", "fn_8000ba08", "fn_800593b0", "func_800ECC6C", "func_801476E0", "func_801477D4", "fn_800a94cc", "fn_801477a8", "func_801475DC", "fn_80147744", "fn_80147774", "func_80148578", "fn_8014a07c", "fn_8014af38", "fn_800b2140", "func_800F065C", "fn_800ecb00", "fn_800b1d10", "fn_8014ae2c", "fn_800ecc38", "fn_8014adc4", "func_80147514", "fn_800b2864", "fn_800b4378", "fn_800b2780", "func_800B292C")) {
+          foreach ($name in @("fn_80072374", "fn_8007234c", "fn_800a5818", "fn_800a5c10", "fn_800a5cfc", "fn_800ab95c", "fn_800a9c34", "fn_800a9c3c", "fn_800acb9c", "fn_800ace10", "func_8003D9F4", "fn_80041c68", "fn_8000b820", "fn_80041e80", "fn_800a4c6c", "fn_800a2bb0", "fn_800a5390", "fn_80072d5c", "fn_80072564", "fn_80147084", "func_80147084", "fn_800a4254", "fn_80145b88", "fn_8000ba08", "fn_800593b0", "func_800ECC6C", "func_801476E0", "func_801477D4", "fn_800a94cc", "fn_801477a8", "func_801475DC", "fn_80147744", "fn_80147774", "func_80148578", "fn_8014a07c", "fn_8014af38", "fn_800b2140", "func_800F065C", "fn_800ecb00", "fn_800b1d10", "fn_8014ae2c", "fn_800ecc38", "fn_8014adc4", "func_80147514", "fn_800b2864", "fn_800b4378", "fn_800b2780", "func_800B292C")) {
             "" | Add-Content -LiteralPath $result
             "===== FUNCTION $name =====" | Add-Content -LiteralPath $result
             $pattern = "^void $name\(PPCContext\* ctx, Memory\* mem\) \{"
@@ -110,7 +110,7 @@ jobs:
 
           "" | Add-Content -LiteralPath $result
           "===== CALL REFERENCES TO THESE FUNCTIONS =====" | Add-Content -LiteralPath $result
-          foreach ($needle in @("fn_80072374(ctx, mem)", "fn_800a5818(ctx, mem)", "fn_800a5c10(ctx, mem)", "fn_800ace10(ctx, mem)", "func_8003D9F4(ctx, mem)", "fn_80041c68(ctx, mem)", "fn_8000b820(ctx, mem)", "fn_80041e80(ctx, mem)", "fn_800a4c6c(ctx, mem)", "fn_800a2bb0(ctx, mem)", "fn_800a5390(ctx, mem)", "fn_80072d5c(ctx, mem)", "fn_80072564(ctx, mem)", "fn_80147084(ctx, mem)", "func_80147084(ctx, mem)", "fn_800a4254(ctx, mem)", "fn_80145b88(ctx, mem)", "fn_8000ba08(ctx, mem)", "fn_800593b0(ctx, mem)")) {
+          foreach ($needle in @("fn_80072374(ctx, mem)", "fn_8007234c(ctx, mem)", "fn_800a5818(ctx, mem)", "fn_800a5c10(ctx, mem)", "fn_800a5cfc(ctx, mem)", "fn_800ab95c(ctx, mem)", "fn_800a9c34(ctx, mem)", "fn_800a9c3c(ctx, mem)", "fn_800acb9c(ctx, mem)", "fn_800ace10(ctx, mem)", "func_8003D9F4(ctx, mem)", "fn_80041c68(ctx, mem)", "fn_8000b820(ctx, mem)", "fn_80041e80(ctx, mem)", "fn_800a4c6c(ctx, mem)", "fn_800a2bb0(ctx, mem)", "fn_800a5390(ctx, mem)", "fn_80072d5c(ctx, mem)", "fn_80072564(ctx, mem)", "fn_80147084(ctx, mem)", "func_80147084(ctx, mem)", "fn_800a4254(ctx, mem)", "fn_80145b88(ctx, mem)", "fn_8000ba08(ctx, mem)", "fn_800593b0(ctx, mem)")) {
             "" | Add-Content -LiteralPath $result
             "----- $needle -----" | Add-Content -LiteralPath $result
             $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 8,8)
