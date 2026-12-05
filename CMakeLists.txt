@@ -152,7 +152,21 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
             target_compile_options(mp7_startup_trace PRIVATE
                 -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
         endif()
-        list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_startup_trace>)
+        list(FILTER MP7_PREBUILT_GAME_OBJECTS EXCLUDE REGEX "recomp_0036\\.cpp\\.obj$")
+        add_library(mp7_resource_trace OBJECT "${MP7_RESOURCE_TRACE_SOURCE}")
+        target_include_directories(mp7_resource_trace PRIVATE
+            "${MP7_RECOMP_DIR}"
+            "${gcrecomp_SOURCE_DIR}/include")
+        set_property(TARGET mp7_resource_trace PROPERTY CXX_SCAN_FOR_MODULES OFF)
+        if(MSVC)
+            target_compile_options(mp7_resource_trace PRIVATE /W0 /bigobj)
+        else()
+            target_compile_options(mp7_resource_trace PRIVATE
+                -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
+        endif()
+        list(APPEND MP7_GAME_OBJECTS
+            $<TARGET_OBJECTS:mp7_startup_trace>
+            $<TARGET_OBJECTS:mp7_resource_trace>)
     endif()
 else()
     add_library(mp7_recompiled_game OBJECT ${MP7_SELECTED_GAME_SOURCES})
