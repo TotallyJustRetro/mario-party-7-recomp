@@ -19,6 +19,9 @@ on:
       - "cmake/PatchGcrecompDI.cmake"
       - "src/mp7_di.cpp"
       - "src/mp7_di.h"
+      - "cmake/PatchGcrecompAI.cmake"
+      - "src/mp7_ai.cpp"
+      - "src/mp7_ai.h"
       - "cmake/PatchMP7StartupTrace.cmake"
       - "tools/instrument_generated_function.py"
   workflow_dispatch:
