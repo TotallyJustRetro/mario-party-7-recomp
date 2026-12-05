@@ -301,3 +301,40 @@ void switch_to(GThread* next) {
         _mp7_threads_source "${_mp7_threads_source}")
     file(WRITE "${_mp7_gcrecomp_threads}" "${_mp7_threads_source}")
 endif()
+
+# Log writes to the current-thread pointer and the runtime main-thread TCB reservation.
+file(READ "${_mp7_gcrecomp_memory}" _mp7_memory_source)
+if(NOT _mp7_memory_source MATCHES "MP7_MEMORY_WRITE_AUDIT")
+    set(_mp7_watch_needle "    if (!hit || !debug_armed()) return;")
+    string(FIND "${_mp7_memory_source}" "${_mp7_watch_needle}" _mp7_watch_pos)
+    if(_mp7_watch_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install MP7 memory audit: Memory::watch_hit guard not found.")
+    endif()
+    set(_mp7_watch_replacement [=[
+    if (!hit || !debug_armed()) return;
+
+    // MP7_MEMORY_WRITE_AUDIT: report only writes to watched low-memory structures.
+    uint32_t old_value = 0;
+    uint32_t old_off = 0;
+    if (ram_offset(*this, addr, old_off)) {
+        for (uint32_t i = 0; i < len && i < 4 && uint64_t(old_off) + i < ram_size; ++i) {
+            old_value = (old_value << 8) | ram[old_off + i];
+        }
+    }
+    const PPCContext* guest = last_guest_context();
+    if (!guest) guest = &g_ctx;
+    const uint32_t masked_addr = addr & kPhysMask;
+    const char* target = (masked_addr >= 0x000000E4u && masked_addr < 0x000000E8u)
+        ? "OS_CURRENT_THREAD" : "main-thread-reservation";
+    std::fprintf(stderr,
+                 "[MP7 memory audit] %s write addr=0x%08X size=%u old=0x%08X new=0x%08X "
+                 "guest_fn=0x%08X PC=0x%08X LR=0x%08X r1=0x%08X r3=0x%08X "
+                 "r4=0x%08X r13=0x%08X r30=0x%08X\\n",
+                 target, addr, len, old_value, static_cast<uint32_t>(value),
+                 last_guest_function(), guest->pc, guest->lr, guest->r[1],
+                 guest->r[3], guest->r[4], guest->r[13], guest->r[30]);
+    std::fflush(stderr);]=])
+    string(REPLACE "${_mp7_watch_needle}" "${_mp7_watch_replacement}"
+        _mp7_memory_source "${_mp7_memory_source}")
+    file(WRITE "${_mp7_gcrecomp_memory}" "${_mp7_memory_source}")
+endif()
