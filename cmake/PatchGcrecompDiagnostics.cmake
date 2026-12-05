@@ -88,13 +88,13 @@ endif()
 # Track the live PPCContext through FuncTable dispatch. The previous diagnostic
 # added TLS storage but did not actually assign it in FuncTable::call, which is
 # why guest_fn stayed zero and the logger fell back to g_ctx.
-file(READ "\${_mp7_gcrecomp_func_table}" _mp7_func_source)
+file(READ "${_mp7_gcrecomp_func_table}" _mp7_func_source)
 if(NOT _mp7_func_source MATCHES "MP7_ACTIVE_FUNC_TABLE_CONTEXT")
     set(_mp7_call_needle [=[
 void FuncTable::call(uint32_t gc_addr, PPCContext* ctx, Memory* mem) const {
     if (gc_addr == 0) return; // Null function pointer — skip silently
 ]=])
-    string(FIND "\${_mp7_func_source}" "\${_mp7_call_needle}" _mp7_call_pos)
+    string(FIND "${_mp7_func_source}" "${_mp7_call_needle}" _mp7_call_pos)
     if(_mp7_call_pos EQUAL -1)
         message(FATAL_ERROR "Cannot install MP7 diagnostics: FuncTable::call entry not found.")
     endif()
@@ -117,12 +117,12 @@ void FuncTable::call(uint32_t gc_addr, PPCContext* ctx, Memory* mem) const {
         }
     } mp7_restore_func_table_context{mp7_previous_function, mp7_previous_context};
 ]=])
-    string(REPLACE "\${_mp7_call_needle}" "\${_mp7_call_replacement}"
-        _mp7_func_source "\${_mp7_func_source}")
-    file(WRITE "\${_mp7_gcrecomp_func_table}" "\${_mp7_func_source}")
+    string(REPLACE "${_mp7_call_needle}" "${_mp7_call_replacement}"
+        _mp7_func_source "${_mp7_func_source}")
+    file(WRITE "${_mp7_gcrecomp_func_table}" "${_mp7_func_source}")
 endif()
 
-file(READ "\${_mp7_gcrecomp_memory}" _mp7_memory_source)
+file(READ "${_mp7_gcrecomp_memory}" _mp7_memory_source)
 if(NOT _mp7_memory_source MATCHES "MP7_BAD_ADDRESS_GUEST_CONTEXT")
     message(FATAL_ERROR "MP7 memory diagnostic block was unexpectedly absent.")
 endif()
@@ -153,10 +153,10 @@ set(_mp7_memory_new [=[
             std::fprintf(stderr, " r%u=0x%08X", reg, guest->r[reg]);
         }
         std::fputc('\n', stderr);]=])
-string(FIND "\${_mp7_memory_source}" "\${_mp7_memory_old}" _mp7_memory_old_pos)
+string(FIND "${_mp7_memory_source}" "${_mp7_memory_old}" _mp7_memory_old_pos)
 if(_mp7_memory_old_pos EQUAL -1)
     message(FATAL_ERROR "Cannot update MP7 diagnostics: existing bad-address context block not found.")
 endif()
-string(REPLACE "\${_mp7_memory_old}" "\${_mp7_memory_new}"
-    _mp7_memory_source "\${_mp7_memory_source}")
-file(WRITE "\${_mp7_gcrecomp_memory}" "\${_mp7_memory_source}")
+string(REPLACE "${_mp7_memory_old}" "${_mp7_memory_new}"
+    _mp7_memory_source "${_mp7_memory_source}")
+file(WRITE "${_mp7_gcrecomp_memory}" "${_mp7_memory_source}")
