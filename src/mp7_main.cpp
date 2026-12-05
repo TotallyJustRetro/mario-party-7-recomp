@@ -449,6 +449,7 @@ int main(int argc, char** argv) {
     // Small-data anchors from the GP7E01 DOL analysis.
     g_ctx.r[2] = 0x802F21E0u;   // SDA2
     g_ctx.r[13] = 0x802FA1E0u;  // SDA
+    cn_log(0, "[diag] OS_CURRENT_THREAD before guest entry=0x%08X.", g_mem.read32(0x800000E4u));
     cn_log(0, "[DOL] Initial registers: r1=0x%08X r2=0x%08X r13=0x%08X.",
            g_ctx.r[1], g_ctx.r[2], g_ctx.r[13]);
 
