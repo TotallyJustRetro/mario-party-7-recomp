@@ -14,6 +14,7 @@ on:
       - "CMakeLists.txt"
       - "cmake/PatchGcrecompDiagnostics.cmake"
       - "cmake/PatchGcrecompMP7Scheduler.cmake"
+      - "cmake/PatchGcrecompDVD.cmake"
       - "cmake/PatchMP7StartupTrace.cmake"
       - "tools/instrument_generated_function.py"
   workflow_dispatch:
