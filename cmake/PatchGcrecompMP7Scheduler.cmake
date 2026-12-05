@@ -159,16 +159,31 @@ void os_select_thread(PPCContext* ctx, Memory* mem) {
     const bool yield = ctx->r[3] != 0;
     if (yield && s.cur && !s.cur->waiting) s.cur->seq = s.next_seq++;
 
+    // Capture the caller's saved LR at the three observed SDK SelectThread sites.
+    // These offsets match the respective PPC stack frames (5A78 uses 40 bytes;
+    // 5CDC/5DE0 use 24 bytes). This identifies the guest caller after the
+    // scheduler helper returns without instrumenting every generated function.
+    uint32_t caller_lr_offset = 0;
+    if (ctx->lr == 0x800A5A78u) caller_lr_offset = 44;
+    else if (ctx->lr == 0x800A5CDCu || ctx->lr == 0x800A5DE0u) caller_lr_offset = 28;
+    uint32_t caller_lr = 0;
+    uint32_t caller_sp = 0;
+    if (caller_lr_offset && mem->translate(ctx->r[1] + caller_lr_offset)) {
+        caller_lr = mem->read32(ctx->r[1] + caller_lr_offset);
+        if (mem->translate(ctx->r[1])) caller_sp = mem->read32(ctx->r[1]);
+    }
+
     if (audit_count.fetch_add(1, std::memory_order_relaxed) < 64) {
         std::fprintf(stderr,
                      "[MP7 scheduler HLE] SelectThread yield=%u current=0x%08X "
                      "threads=%zu state=%u queue=0x%08X guest_disable=%u "
                      "pending_before=%u waiting=%u irq_depth=%d host_disable=%d "
-                     "r1=0x%08X r13=0x%08X lr=0x%08X\n",
+                     "r1=0x%08X r13=0x%08X lr=0x%08X caller_lr=0x%08X caller_sp=0x%08X\n",
                      yield ? 1u : 0u, current, s.threads.size(),
                      guest_state, guest_queue, guest_scheduler_disable,
                      guest_reschedule_pending, s.cur && s.cur->waiting ? 1u : 0u,
-                     s.irq_depth, s.scheduler_disabled, ctx->r[1], ctx->r[13], ctx->lr);
+                     s.irq_depth, s.scheduler_disabled, ctx->r[1], ctx->r[13], ctx->lr,
+                     caller_lr, caller_sp);
         std::fflush(stderr);
     }
     reschedule(op.lk);
