@@ -220,7 +220,7 @@ endif()
 # Trace guest queue sleeps and wakeups. The startup callback can now be followed
 # into the native scheduler, so record both sides of its wait queues to identify
 # whether the DVD/resource worker ever signals the waiting startup thread.
-file(READ "\${_mp7_sched_impl}" _mp7_queue_trace_source)
+file(READ "${_mp7_sched_impl}" _mp7_queue_trace_source)
 if(NOT _mp7_queue_trace_source MATCHES "MP7_QUEUE_SLEEP_WAKE_TRACE")
     set(_mp7_sleep_old [=[
 void sleep_on(Lock& lk, uint32_t queue) {
@@ -243,7 +243,7 @@ void sleep_on(Lock& lk, uint32_t queue) {
         std::fprintf(stderr,
                      "[MP7 queue sleep] enter queue=0x%08X thread=0x%08X "
                      "head=0x%08X tail=0x%08X irq_enabled=%u irq_depth=%d "
-                     "scheduler_disabled=%d\\n",
+                     "scheduler_disabled=%d\n",
                      queue, current, s.mem->read32(queue), s.mem->read32(queue + 4),
                      t_int_enabled ? 1u : 0u, s.irq_depth, s.scheduler_disabled);
         std::fflush(stderr);
@@ -253,7 +253,7 @@ void sleep_on(Lock& lk, uint32_t queue) {
     if (audit) {
         std::fprintf(stderr,
                      "[MP7 queue sleep] queued queue=0x%08X thread=0x%08X "
-                     "head=0x%08X tail=0x%08X\\n",
+                     "head=0x%08X tail=0x%08X\n",
                      queue, current, s.mem->read32(queue), s.mem->read32(queue + 4));
         std::fflush(stderr);
     }
@@ -261,19 +261,19 @@ void sleep_on(Lock& lk, uint32_t queue) {
     if (audit) {
         std::fprintf(stderr,
                      "[MP7 queue sleep] resumed queue=0x%08X thread=0x%08X "
-                     "head=0x%08X tail=0x%08X irq_enabled=%u\\n",
+                     "head=0x%08X tail=0x%08X irq_enabled=%u\n",
                      queue, s.cur ? s.cur->addr : 0, s.mem->read32(queue),
                      s.mem->read32(queue + 4), t_int_enabled ? 1u : 0u);
         std::fflush(stderr);
     }
 }
 ]=])
-    string(FIND "\${_mp7_queue_trace_source}" "\${_mp7_sleep_old}" _mp7_sleep_pos)
+    string(FIND "${_mp7_queue_trace_source}" "${_mp7_sleep_old}" _mp7_sleep_pos)
     if(_mp7_sleep_pos EQUAL -1)
         message(FATAL_ERROR "Cannot add MP7 queue trace: sleep_on implementation was not found.")
     endif()
-    string(REPLACE "\${_mp7_sleep_old}" "\${_mp7_sleep_new}"
-        _mp7_queue_trace_source "\${_mp7_queue_trace_source}")
+    string(REPLACE "${_mp7_sleep_old}" "${_mp7_sleep_new}"
+        _mp7_queue_trace_source "${_mp7_queue_trace_source}")
 endif()
 
 if(NOT _mp7_queue_trace_source MATCHES "MP7_QUEUE_WAKE_TRACE")
@@ -298,7 +298,7 @@ void wake_all(uint32_t queue) {
     uint32_t woken = 0;
     if (audit) {
         std::fprintf(stderr,
-                     "[MP7 queue wake] begin queue=0x%08X head=0x%08X tail=0x%08X\\n",
+                     "[MP7 queue wake] begin queue=0x%08X head=0x%08X tail=0x%08X\n",
                      queue, head_before, tail_before);
         std::fflush(stderr);
     }
@@ -306,7 +306,7 @@ void wake_all(uint32_t queue) {
         if (audit) {
             std::fprintf(stderr,
                          "[MP7 queue wake] signal queue=0x%08X thread=0x%08X "
-                         "known_thread=%u\\n",
+                         "known_thread=%u\n",
                          queue, a, find(a) ? 1u : 0u);
             std::fflush(stderr);
         }
@@ -319,21 +319,21 @@ void wake_all(uint32_t queue) {
     if (audit) {
         std::fprintf(stderr,
                      "[MP7 queue wake] end queue=0x%08X woken=%u "
-                     "head=0x%08X tail=0x%08X\\n",
+                     "head=0x%08X tail=0x%08X\n",
                      queue, woken, s.mem->read32(queue), s.mem->read32(queue + 4));
         std::fflush(stderr);
     }
 }
 ]=])
-    string(FIND "\${_mp7_queue_trace_source}" "\${_mp7_wake_old}" _mp7_wake_pos)
+    string(FIND "${_mp7_queue_trace_source}" "${_mp7_wake_old}" _mp7_wake_pos)
     if(_mp7_wake_pos EQUAL -1)
         message(FATAL_ERROR "Cannot add MP7 queue trace: wake_all implementation was not found.")
     endif()
-    string(REPLACE "\${_mp7_wake_old}" "\${_mp7_wake_new}"
-        _mp7_queue_trace_source "\${_mp7_queue_trace_source}")
+    string(REPLACE "${_mp7_wake_old}" "${_mp7_wake_new}"
+        _mp7_queue_trace_source "${_mp7_queue_trace_source}")
 endif()
 
 if(NOT _mp7_queue_trace_source MATCHES "MP7_QUEUE_WAKE_TRACE")
     message(FATAL_ERROR "MP7 queue trace markers were not installed.")
 endif()
-file(WRITE "\${_mp7_sched_impl}" "\${_mp7_queue_trace_source}")
+file(WRITE "${_mp7_sched_impl}" "${_mp7_queue_trace_source}")
