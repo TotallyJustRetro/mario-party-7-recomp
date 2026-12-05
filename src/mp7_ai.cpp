@@ -29,6 +29,9 @@ constexpr uint32_t kStoredControlMask =
     kPstat | kAisfr | kAiIntMask | kAiIntValid | kAidfr;
 
 constexpr uint32_t kAiInterruptId = 8;
+constexpr uint32_t kPiCauseRegister = 0xCC003000u;
+constexpr uint32_t kPiMaskRegister = 0xCC003004u;
+constexpr uint32_t kPiCauseAi = 0x00000020u;
 constexpr uint64_t kNanosecondsPerSecond = 1'000'000'000ull;
 
 struct AiState {
@@ -60,6 +63,26 @@ void store_be32(Memory* mem, uint32_t address, uint32_t value) {
     p[1] = static_cast<uint8_t>(value >> 16);
     p[2] = static_cast<uint8_t>(value >> 8);
     p[3] = static_cast<uint8_t>(value);
+}
+
+uint32_t load_be32(Memory* mem, uint32_t address) {
+    if (!mem || address < Memory::HW_REG_BASE ||
+        address + 4 > Memory::HW_REG_BASE + Memory::HW_REG_SIZE) {
+        return 0;
+    }
+    const uint8_t* p = mem->hw_regs + (address - Memory::HW_REG_BASE);
+    return (static_cast<uint32_t>(p[0]) << 24) |
+           (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) |
+           static_cast<uint32_t>(p[3]);
+}
+
+void update_pi_cause(Memory* mem) {
+    AiState& s = state();
+    uint32_t cause = load_be32(mem, kPiCauseRegister);
+    const bool pending = (s.control & (kAiInt | kAiIntMask)) == (kAiInt | kAiIntMask);
+    cause = pending ? (cause | kPiCauseAi) : (cause & ~kPiCauseAi);
+    store_be32(mem, kPiCauseRegister, cause);
 }
 
 void ensure_device(Memory* mem) {
@@ -134,6 +157,7 @@ bool mp7_ai_is_register(uint32_t address) {
 uint32_t mp7_ai_read32(Memory* mem, uint32_t address) {
     ensure_device(mem);
     advance_sample_counter(mem);
+    update_pi_cause(mem);
     const AiState& s = state();
 
     switch (address) {
@@ -201,6 +225,7 @@ void mp7_ai_write32(Memory* mem, uint32_t address, uint32_t value) {
         default:
             break;
     }
+    update_pi_cause(mem);
 }
 
 void mp7_ai_poll(Memory* mem) {
@@ -208,9 +233,19 @@ void mp7_ai_poll(Memory* mem) {
     t_polling_ai = true;
 
     advance_sample_counter(mem);
+    update_pi_cause(mem);
     AiState& s = state();
-    if ((s.control & (kAiInt | kAiIntMask)) == (kAiInt | kAiIntMask) &&
-        !s.interrupt_delivered && sched::interrupts_enabled()) {
+
+    const uint32_t pi_cause = load_be32(mem, kPiCauseRegister);
+    const uint32_t pi_mask = load_be32(mem, kPiMaskRegister);
+    const bool pi_ai_enabled = (pi_cause & pi_mask & kPiCauseAi) != 0;
+    if (!pi_ai_enabled) {
+        s.interrupt_delivered = false;
+        t_polling_ai = false;
+        return;
+    }
+
+    if (!s.interrupt_delivered && sched::interrupts_enabled()) {
         const uint32_t handler = g_interrupts.handlers[kAiInterruptId];
         if (handler && sched::dispatch_interrupt(kAiInterruptId, handler, mem)) {
             // The guest's handler may acknowledge AIINT while running.
