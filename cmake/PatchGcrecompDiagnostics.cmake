@@ -162,25 +162,23 @@ string(REPLACE "${_mp7_memory_old}" "${_mp7_memory_new}"
 file(WRITE "${_mp7_gcrecomp_memory}" "${_mp7_memory_source}")
 
 
-# Audit the two registered VI callback targets. Capture their r30 before/after
-# and the callback stack slot used by _savegpr_25/_restgpr_25, without changing
-# guest state or memory.
-file(READ "\${_mp7_gcrecomp_func_table}" _mp7_func_source)
+
+# Audit both registered VI callbacks without changing guest registers or memory.
+# This is appended after the active PPCContext scope has been installed in FuncTable::call.
+file(READ "${_mp7_gcrecomp_func_table}" _mp7_func_source)
 if(NOT _mp7_func_source MATCHES "MP7_VI_CALLBACK_R30_AUDIT")
     set(_mp7_audit_needle [=[
-void FuncTable::call(uint32_t gc_addr, PPCContext* ctx, Memory* mem) const {
-    if (gc_addr == 0) return; // Null function pointer — skip silently
+    } mp7_restore_func_table_context{mp7_previous_function, mp7_previous_context};
 ]=])
-    string(FIND "\${_mp7_func_source}" "\${_mp7_audit_needle}" _mp7_audit_pos)
+    string(FIND "${_mp7_func_source}" "${_mp7_audit_needle}" _mp7_audit_pos)
     if(_mp7_audit_pos EQUAL -1)
-        message(FATAL_ERROR "Cannot install MP7 callback audit: FuncTable::call entry was not found.")
+        message(FATAL_ERROR "Cannot install MP7 callback audit: active FuncTable context scope not found.")
     endif()
     set(_mp7_audit_replacement [=[
-void FuncTable::call(uint32_t gc_addr, PPCContext* ctx, Memory* mem) const {
-    if (gc_addr == 0) return; // Null function pointer — skip silently
+    } mp7_restore_func_table_context{mp7_previous_function, mp7_previous_context};
 
-    // MP7_VI_CALLBACK_R30_AUDIT: observe the callback's nonvolatile r30 and
-    // the save slot written by _savegpr_25 (entry SP - 8).
+    // MP7_VI_CALLBACK_R30_AUDIT: inspect nonvolatile r30 and the callback's
+    // saved GPR slot after it returns.
     const bool mp7_watch_vi_callback = (gc_addr == 0x8007234Cu || gc_addr == 0x80005F18u);
     struct MP7ViCallbackAudit {
         bool watch;
@@ -188,29 +186,23 @@ void FuncTable::call(uint32_t gc_addr, PPCContext* ctx, Memory* mem) const {
         uint32_t entry_r30;
         uint32_t entry_sp;
         Memory* memory;
+        PPCContext* context;
         ~MP7ViCallbackAudit() {
             if (!watch) return;
             const uint32_t save_slot_addr = entry_sp - 8u;
             const uint32_t save_slot_value = memory ? memory->read32(save_slot_addr) : 0;
             std::fprintf(stderr,
                          "[MP7 callback audit] target=0x%08X entry_r30=0x%08X exit_r30=0x%08X "
-                         "entry_sp=0x%08X exit_sp=0x%08X save_slot[entry_sp-8]=0x%08X\\n",
-                         target, entry_r30, ctx_r30_placeholder, entry_sp,
-                         ctx_sp_placeholder, save_slot_value);
+                         "entry_sp=0x%08X exit_sp=0x%08X save_slot=0x%08X\\n",
+                         target, entry_r30, context->r[30], entry_sp,
+                         context->r[1], save_slot_value);
             std::fflush(stderr);
         }
-    };
-]=])
-    # Replace placeholders with a scoped local holding the context pointer.
-    string(REPLACE "        Memory* memory;\\n" "        Memory* memory;\\n        PPCContext* context;\\n" _mp7_audit_replacement "\${_mp7_audit_replacement}")
-    string(REPLACE "ctx_r30_placeholder" "context->r[30]" _mp7_audit_replacement "\${_mp7_audit_replacement}")
-    string(REPLACE "ctx_sp_placeholder" "context->r[1]" _mp7_audit_replacement "\${_mp7_audit_replacement}")
-    string(APPEND _mp7_audit_replacement [=[
-    MP7ViCallbackAudit mp7_vi_callback_audit{
+    } mp7_vi_callback_audit{
         mp7_watch_vi_callback, gc_addr, ctx->r[30], ctx->r[1], mem, ctx
     };
 ]=])
-    string(REPLACE "\${_mp7_audit_needle}" "\${_mp7_audit_replacement}"
-        _mp7_func_source "\${_mp7_func_source}")
-    file(WRITE "\${_mp7_gcrecomp_func_table}" "\${_mp7_func_source}")
+    string(REPLACE "${_mp7_audit_needle}" "${_mp7_audit_replacement}"
+        _mp7_func_source "${_mp7_func_source}")
+    file(WRITE "${_mp7_gcrecomp_func_table}" "${_mp7_func_source}")
 endif()
