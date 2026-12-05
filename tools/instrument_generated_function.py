@@ -44,14 +44,14 @@ def instrument(source_path: Path, function_name: str) -> int:
         callee = match.group("callee")
         pieces.append(
             f'{indent}std::fprintf(stderr, "[MP7 resource trace] before {callee} '
-            f'LR={lr} r3=%08X r4=%08X r5=%08X r6=%08X\\\\n", '
+            f'LR={lr} r3=%08X r4=%08X r5=%08X r6=%08X\\n", '
             f'ctx->r[3], ctx->r[4], ctx->r[5], ctx->r[6]);\n'
             f'{indent}std::fflush(stderr);\n'
         )
         pieces.append(body[match.start():match.end()])
         pieces.append(
             f'\n{indent}std::fprintf(stderr, "[MP7 resource trace] after {callee} '
-            f'r3=%08X\\\\n", ctx->r[3]);\n'
+            f'r3=%08X\\n", ctx->r[3]);\n'
             f'{indent}std::fflush(stderr);'
         )
         cursor = match.end()
@@ -62,16 +62,19 @@ def instrument(source_path: Path, function_name: str) -> int:
         signature
         + f'\n    // {marker}\n'
         + f'    std::fprintf(stderr, "[MP7 resource trace] entered {function_name} '
-          'r3=%08X r4=%08X\\\\n", ctx->r[3], ctx->r[4]);\n'
+          'r3=%08X r4=%08X\\n", ctx->r[3], ctx->r[4]);\n'
         + '    std::fflush(stderr);',
         1,
     )
-    patched_body = patched_body.replace(
-        "\n}\n",
-        f'\n    std::fprintf(stderr, "[MP7 resource trace] returned {function_name} '
-        'r3=%08X\\\\n", ctx->r[3]);\n'
-        '    std::fflush(stderr);\n}\n',
-        1,
+    closing = patched_body.rfind("\\n}")
+    if closing < 0:
+        raise RuntimeError(f"Could not find closing brace for {function_name}")
+    patched_body = (
+        patched_body[:closing]
+        + f'\\n    std::fprintf(stderr, "[MP7 resource trace] returned {function_name} '
+          'r3=%08X\\n", ctx->r[3]);\\n'
+        + '    std::fflush(stderr);'
+        + patched_body[closing:]
     )
     if "#include <cstdio>" not in source:
         include_match = re.search(r"(?m)^#include .+$", source)
