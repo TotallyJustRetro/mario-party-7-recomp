@@ -83,3 +83,80 @@ if(NOT _mp7_memory_source MATCHES "MP7_BAD_ADDRESS_GUEST_CONTEXT")
         _mp7_memory_source "${_mp7_memory_source}")
     file(WRITE "${_mp7_gcrecomp_memory}" "${_mp7_memory_source}")
 endif()
+
+
+# Track the live PPCContext through FuncTable dispatch. The previous diagnostic
+# added TLS storage but did not actually assign it in FuncTable::call, which is
+# why guest_fn stayed zero and the logger fell back to g_ctx.
+file(READ "\${_mp7_gcrecomp_func_table}" _mp7_func_source)
+if(NOT _mp7_func_source MATCHES "MP7_ACTIVE_FUNC_TABLE_CONTEXT")
+    set(_mp7_call_needle [=[
+void FuncTable::call(uint32_t gc_addr, PPCContext* ctx, Memory* mem) const {
+    if (gc_addr == 0) return; // Null function pointer — skip silently
+]=])
+    string(FIND "\${_mp7_func_source}" "\${_mp7_call_needle}" _mp7_call_pos)
+    if(_mp7_call_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install MP7 diagnostics: FuncTable::call entry not found.")
+    endif()
+    set(_mp7_call_replacement [=[
+void FuncTable::call(uint32_t gc_addr, PPCContext* ctx, Memory* mem) const {
+    if (gc_addr == 0) return; // Null function pointer — skip silently
+
+    // MP7_ACTIVE_FUNC_TABLE_CONTEXT: keep the real guest context active during
+    // this dispatch, including nested scheduler interrupt/callback dispatches.
+    const uint32_t mp7_previous_function = g_mp7_last_guest_function;
+    const PPCContext* mp7_previous_context = g_mp7_guest_context;
+    g_mp7_last_guest_function = gc_addr;
+    g_mp7_guest_context = ctx;
+    struct MP7RestoreFuncTableContext {
+        uint32_t function;
+        const PPCContext* context;
+        ~MP7RestoreFuncTableContext() {
+            g_mp7_last_guest_function = function;
+            g_mp7_guest_context = context;
+        }
+    } mp7_restore_func_table_context{mp7_previous_function, mp7_previous_context};
+]=])
+    string(REPLACE "\${_mp7_call_needle}" "\${_mp7_call_replacement}"
+        _mp7_func_source "\${_mp7_func_source}")
+    file(WRITE "\${_mp7_gcrecomp_func_table}" "\${_mp7_func_source}")
+endif()
+
+file(READ "\${_mp7_gcrecomp_memory}" _mp7_memory_source)
+if(NOT _mp7_memory_source MATCHES "MP7_BAD_ADDRESS_GUEST_CONTEXT")
+    message(FATAL_ERROR "MP7 memory diagnostic block was unexpectedly absent.")
+endif()
+set(_mp7_memory_old [=[
+        const PPCContext* guest = last_guest_context();
+        if (!guest) guest = &g_ctx;
+        fprintf(stderr,
+                "[Memory] Bad address: 0x%08X (occurrence #%u) guest_fn=0x%08X "
+                "LR=0x%08X r0=0x%08X r1=0x%08X r2=0x%08X r3=0x%08X r4=0x%08X "
+                "r5=0x%08X r6=0x%08X r7=0x%08X r8=0x%08X r9=0x%08X r10=0x%08X "
+                "r11=0x%08X r12=0x%08X r13=0x%08X r27=0x%08X r28=0x%08X "
+                "r29=0x%08X r30=0x%08X r31=0x%08X\n",
+                addr, bad_count, last_guest_function(), guest->lr,
+                guest->r[0], guest->r[1], guest->r[2], guest->r[3], guest->r[4],
+                guest->r[5], guest->r[6], guest->r[7], guest->r[8], guest->r[9],
+                guest->r[10], guest->r[11], guest->r[12], guest->r[13],
+                guest->r[27], guest->r[28], guest->r[29], guest->r[30], guest->r[31]);]=])
+set(_mp7_memory_new [=[
+        // MP7_BAD_ADDRESS_GUEST_CONTEXT: report the full active PPC context.
+        const PPCContext* guest = last_guest_context();
+        if (!guest) guest = &g_ctx;
+        std::fprintf(stderr,
+                     "[Memory] Bad address: 0x%08X occurrence=%u guest_fn=0x%08X "
+                     "PC=0x%08X LR=0x%08X CTR=0x%08X CR=0x%08X XER=0x%08X FPSCR=0x%08X",
+                     addr, bad_count, last_guest_function(), guest->pc, guest->lr,
+                     guest->ctr, guest->cr, guest->xer, guest->fpscr);
+        for (unsigned reg = 0; reg < 32; ++reg) {
+            std::fprintf(stderr, " r%u=0x%08X", reg, guest->r[reg]);
+        }
+        std::fputc('\n', stderr);]=])
+string(FIND "\${_mp7_memory_source}" "\${_mp7_memory_old}" _mp7_memory_old_pos)
+if(_mp7_memory_old_pos EQUAL -1)
+    message(FATAL_ERROR "Cannot update MP7 diagnostics: existing bad-address context block not found.")
+endif()
+string(REPLACE "\${_mp7_memory_old}" "\${_mp7_memory_new}"
+    _mp7_memory_source "\${_mp7_memory_source}")
+file(WRITE "\${_mp7_gcrecomp_memory}" "\${_mp7_memory_source}")
