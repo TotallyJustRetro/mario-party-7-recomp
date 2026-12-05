@@ -116,6 +116,26 @@ if(MP7_STARTUP_TRACE)
     message(STATUS "${_mp7_resource_trace_output}")
     set(MP7_RESOURCE_TRACE_SOURCE "${_mp7_resource_trace_file}")
 
+    set(_mp7_parent_trace_file "${MP7_RECOMP_DIR}/recomp_0005.cpp")
+    if(NOT EXISTS "${_mp7_parent_trace_file}")
+        message(FATAL_ERROR "MP7 initializer parent trace source is missing: ${_mp7_parent_trace_file}")
+    endif()
+    execute_process(
+        COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/instrument_generated_function.py"
+            --source "${_mp7_parent_trace_file}"
+            --function fn_80041e80
+        RESULT_VARIABLE _mp7_parent_trace_result
+        OUTPUT_VARIABLE _mp7_parent_trace_output
+        ERROR_VARIABLE _mp7_parent_trace_error
+    )
+    if(NOT _mp7_parent_trace_result EQUAL 0)
+        message(FATAL_ERROR
+            "Could not instrument MP7 initializer parent: ${_mp7_parent_trace_output}${_mp7_parent_trace_error}")
+    endif()
+    message(STATUS "${_mp7_parent_trace_output}")
+    set(MP7_PARENT_TRACE_SOURCE "${_mp7_parent_trace_file}")
+
     file(WRITE "${_mp7_startup_trace_file}" "${_mp7_startup_trace_source}")
     set(MP7_STARTUP_TRACE_SOURCE "${_mp7_startup_trace_file}")
     message(STATUS "MP7 startup trace enabled: replacing recomp_0000.cpp with checkpoint-instrumented source.")
