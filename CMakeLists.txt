@@ -166,8 +166,9 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
             list(FILTER MP7_PREBUILT_GAME_OBJECTS EXCLUDE REGEX "${_mp7_lookup_object_regex}$")
         endif()
 
-        # Remove the stale matrix objects for any newly instrumented callback/IRQ files.
-        foreach(_mp7_extra_source IN ITEMS "${MP7_CALLBACK_TRACE_SOURCE}" "${MP7_DVD_IRQ_TRACE_SOURCE}")
+        # Remove stale matrix objects for every generated source that was
+        # instrumented for the follow-up resource-loader/callback diagnostics.
+        foreach(_mp7_extra_source IN LISTS MP7_EXTRA_TRACE_SOURCES)
             if(_mp7_extra_source
                AND NOT _mp7_extra_source STREQUAL MP7_STARTUP_TRACE_SOURCE
                AND NOT _mp7_extra_source STREQUAL MP7_PARENT_TRACE_SOURCE
@@ -243,25 +244,25 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
             list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_path_lookup_trace>)
         endif()
 
-        # Compile one extra object per distinct generated source file containing
-        # the newly instrumented callback and DVD interrupt handler.
-        set(_mp7_extra_trace_sources)
-        foreach(_mp7_extra_source IN ITEMS "${MP7_CALLBACK_TRACE_SOURCE}" "${MP7_DVD_IRQ_TRACE_SOURCE}")
+        # Compile one extra object per distinct generated source file touched
+        # by the follow-up resource-loader, callback, or DVD IRQ diagnostics.
+        set(_mp7_extra_trace_targets)
+        foreach(_mp7_extra_source IN LISTS MP7_EXTRA_TRACE_SOURCES)
             if(_mp7_extra_source
                AND NOT _mp7_extra_source STREQUAL MP7_STARTUP_TRACE_SOURCE
                AND NOT _mp7_extra_source STREQUAL MP7_PARENT_TRACE_SOURCE
                AND NOT _mp7_extra_source STREQUAL MP7_RESOURCE_TRACE_SOURCE
                AND NOT _mp7_extra_source STREQUAL MP7_PARSER_TRACE_SOURCE
                AND NOT _mp7_extra_source STREQUAL MP7_PATH_LOOKUP_TRACE_SOURCE)
-                list(FIND _mp7_extra_trace_sources "${_mp7_extra_source}" _mp7_extra_source_index)
+                list(FIND _mp7_extra_trace_targets "${_mp7_extra_source}" _mp7_extra_source_index)
                 if(_mp7_extra_source_index EQUAL -1)
-                    list(APPEND _mp7_extra_trace_sources "${_mp7_extra_source}")
+                    list(APPEND _mp7_extra_trace_targets "${_mp7_extra_source}")
                 endif()
             endif()
         endforeach()
 
         set(_mp7_extra_trace_index 0)
-        foreach(_mp7_extra_source IN LISTS _mp7_extra_trace_sources)
+        foreach(_mp7_extra_source IN LISTS _mp7_extra_trace_targets)
             set(_mp7_extra_target "mp7_extra_trace_${_mp7_extra_trace_index}")
             add_library(${_mp7_extra_target} OBJECT "${_mp7_extra_source}")
             target_include_directories(${_mp7_extra_target} PRIVATE
