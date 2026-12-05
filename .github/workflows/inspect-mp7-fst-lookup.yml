@@ -44,7 +44,7 @@ jobs:
           "Generated guest DVD/FST lookup investigation" | Set-Content -LiteralPath $result -Encoding utf8
           "The runtime logs fn_800a94cc returning 0xFFFFFFFF but does not log entry into fn_800a94d4." | Add-Content -LiteralPath $result
 
-          foreach ($target in @("fn_800a9494", "fn_800a94cc", "fn_800a94d4", "fn_80147084")) {
+          foreach ($target in @("__DVDFSInit", "fn_800a94cc", "fn_800a94d4", "fn_80147084")) {
             "" | Add-Content -LiteralPath $result
             "===== FUNCTION $target =====" | Add-Content -LiteralPath $result
             $pattern = "^void $target\(PPCContext\* ctx, Memory\* mem\) \{"
@@ -67,7 +67,7 @@ jobs:
             "---" | Add-Content -LiteralPath $result
           }
 
-          foreach ($needle in @("fn_800a94cc(ctx, mem)", "fn_800a94d4(ctx, mem)", "DVDConvertPathToEntrynum", "DVDFastOpen", "DVDOpen", "OS_FST_ADDR")) {
+          foreach ($needle in @("__DVDFSInit(ctx, mem)", "DVDInit(ctx, mem)", "fn_800a94cc(ctx, mem)", "fn_800a94d4(ctx, mem)", "DVDConvertPathToEntrynum", "DVDFastOpen", "DVDOpen", "OS_FST_ADDR")) {
             "" | Add-Content -LiteralPath $result
             "===== REFERENCES: $needle =====" | Add-Content -LiteralPath $result
             $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 10,12)
