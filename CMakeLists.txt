@@ -153,6 +153,7 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
                 -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
         endif()
         list(FILTER MP7_PREBUILT_GAME_OBJECTS EXCLUDE REGEX "recomp_0036\\.cpp\\.obj$")
+        set(MP7_GAME_OBJECTS ${MP7_PREBUILT_GAME_OBJECTS})
         add_library(mp7_resource_trace OBJECT "${MP7_RESOURCE_TRACE_SOURCE}")
         target_include_directories(mp7_resource_trace PRIVATE
             "${MP7_RECOMP_DIR}"
