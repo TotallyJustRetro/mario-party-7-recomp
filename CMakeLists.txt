@@ -246,17 +246,36 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
 
         # Compile one extra object per distinct generated source file touched
         # by the follow-up resource-loader, callback, or DVD IRQ diagnostics.
+        # Compare source basenames rather than raw paths: the instrumenter may
+        # report forward slashes while CMake's explicit source paths use the
+        # platform-native separator. Both still refer to the same translation
+        # unit, and compiling it twice creates duplicate generated symbols.
+        set(_mp7_existing_trace_source_names)
+        foreach(_mp7_existing_trace_source IN ITEMS
+            "${MP7_STARTUP_TRACE_SOURCE}"
+            "${MP7_PARENT_TRACE_SOURCE}"
+            "${MP7_RESOURCE_TRACE_SOURCE}"
+            "${MP7_PARSER_TRACE_SOURCE}"
+            "${MP7_PATH_LOOKUP_TRACE_SOURCE}")
+            if(_mp7_existing_trace_source)
+                get_filename_component(_mp7_existing_trace_name "${_mp7_existing_trace_source}" NAME)
+                list(APPEND _mp7_existing_trace_source_names "${_mp7_existing_trace_name}")
+            endif()
+        endforeach()
+
         set(_mp7_extra_trace_targets)
+        set(_mp7_extra_trace_target_names)
         foreach(_mp7_extra_source IN LISTS MP7_EXTRA_TRACE_SOURCES)
-            if(_mp7_extra_source
-               AND NOT _mp7_extra_source STREQUAL MP7_STARTUP_TRACE_SOURCE
-               AND NOT _mp7_extra_source STREQUAL MP7_PARENT_TRACE_SOURCE
-               AND NOT _mp7_extra_source STREQUAL MP7_RESOURCE_TRACE_SOURCE
-               AND NOT _mp7_extra_source STREQUAL MP7_PARSER_TRACE_SOURCE
-               AND NOT _mp7_extra_source STREQUAL MP7_PATH_LOOKUP_TRACE_SOURCE)
-                list(FIND _mp7_extra_trace_targets "${_mp7_extra_source}" _mp7_extra_source_index)
-                if(_mp7_extra_source_index EQUAL -1)
-                    list(APPEND _mp7_extra_trace_targets "${_mp7_extra_source}")
+            if(_mp7_extra_source)
+                get_filename_component(_mp7_extra_source_name "${_mp7_extra_source}" NAME)
+                list(FIND _mp7_existing_trace_source_names "${_mp7_extra_source_name}" _mp7_existing_source_index)
+                list(FIND _mp7_extra_trace_target_names "${_mp7_extra_source_name}" _mp7_extra_source_index)
+                if(_mp7_existing_source_index EQUAL -1 AND _mp7_extra_source_index EQUAL -1)
+                    list(APPEND _mp7_extra_trace_target_names "${_mp7_extra_source_name}")
+                    # All generated translation units live directly under MP7_RECOMP_DIR.
+                    # Rebuild using one canonical path for each basename.
+                    list(APPEND _mp7_extra_trace_targets
+                        "${MP7_RECOMP_DIR}/${_mp7_extra_source_name}")
                 endif()
             endif()
         endforeach()
