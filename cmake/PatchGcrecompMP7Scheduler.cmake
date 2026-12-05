@@ -48,7 +48,7 @@ void os_reschedule(PPCContext* ctx, Memory* mem) {
     if (audit_count.fetch_add(1, std::memory_order_relaxed) < 64) {
         std::fprintf(stderr,
                      "[MP7 scheduler HLE] __OSReschedule current=0x%08X "
-                     "threads=%zu r1=0x%08X r13=0x%08X lr=0x%08X\\n",
+                     "threads=%zu r1=0x%08X r13=0x%08X lr=0x%08X\n",
                      s.cur ? s.cur->addr : 0, s.threads.size(),
                      ctx->r[1], ctx->r[13], ctx->lr);
         std::fflush(stderr);
@@ -67,7 +67,7 @@ endif()
 # to restore PPC registers that the runtime owns in host-side thread contexts.
 file(READ "${_mp7_sched_registry}" _mp7_sched_registry_source)
 if(NOT _mp7_sched_registry_source MATCHES "MP7_HLE_OS_RESCHEDULE_REGISTRY")
-    set(_mp7_registry_needle "    \"OSYieldThread\", sched::os_yield_thread},")
+    set(_mp7_registry_needle "    {\"OSYieldThread\", sched::os_yield_thread},")
     string(FIND "${_mp7_sched_registry_source}" "${_mp7_registry_needle}" _mp7_registry_pos)
     if(_mp7_registry_pos EQUAL -1)
         message(FATAL_ERROR "Cannot install MP7 scheduler HLE: OSYieldThread registry entry not found.")
