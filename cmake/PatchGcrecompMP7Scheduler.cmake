@@ -136,7 +136,7 @@ endif()
 
 file(READ "${_mp7_sched_registry}" _mp7_select_registry_source)
 if(NOT _mp7_select_registry_source MATCHES "MP7_HLE_SELECT_THREAD_REGISTRY")
-    set(_mp7_select_registry_needle "    {\\\"__OSReschedule\\\", sched::os_reschedule},")
+    set(_mp7_select_registry_needle [=[    {"__OSReschedule", sched::os_reschedule},]=])
     string(FIND "${_mp7_select_registry_source}" "${_mp7_select_registry_needle}" _mp7_select_registry_pos)
     if(_mp7_select_registry_pos EQUAL -1)
         message(FATAL_ERROR "Cannot install MP7 SelectThread HLE: __OSReschedule registry entry not found.")
