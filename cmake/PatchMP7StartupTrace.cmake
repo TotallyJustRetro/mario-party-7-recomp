@@ -9,10 +9,15 @@ if(MP7_STARTUP_TRACE)
 
 
     function(mp7_instrument_discovered _function_name _output_variable)
+        set(_mp7_discovered_instrument_args
+            --source-dir "${MP7_RECOMP_DIR}"
+            --function "${_function_name}")
+        if("${_function_name}" STREQUAL "fn_80147774")
+            list(APPEND _mp7_discovered_instrument_args --log-indirect)
+        endif()
         execute_process(
             COMMAND "${Python3_EXECUTABLE}" "${_mp7_instrumenter}"
-                --source-dir "${MP7_RECOMP_DIR}"
-                --function "${_function_name}"
+                ${_mp7_discovered_instrument_args}
             RESULT_VARIABLE _discovered_result
             OUTPUT_VARIABLE _discovered_output
             ERROR_VARIABLE _discovered_error
