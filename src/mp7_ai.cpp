@@ -213,7 +213,8 @@ void mp7_ai_poll(Memory* mem) {
         !s.interrupt_delivered && sched::interrupts_enabled()) {
         const uint32_t handler = g_interrupts.handlers[kAiInterruptId];
         if (handler && sched::dispatch_interrupt(kAiInterruptId, handler, mem)) {
-            s.interrupt_delivered = true;
+            // The guest's handler may acknowledge AIINT while running.
+            s.interrupt_delivered = (s.control & kAiInt) != 0;
         }
     }
 
