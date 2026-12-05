@@ -41,7 +41,7 @@ if(NOT _mp7_memory MATCHES "MP7_DI_RUNTIME_PATCH")
 
     string(REPLACE
         "    *translate(addr) = val;\n}"
-        "    if (mp7_di_is_register(addr)) { mp7_di_write(this, addr, val, 1); return; }\n    *translate(addr) = val;\n}"
+        "    if (mp7_di_is_register(addr)) { mp7_di_write(this, addr, val, 1); mp7_di_poll(&g_ctx, this); return; }\n    *translate(addr) = val;\n}"
         _mp7_memory "${_mp7_memory}")
 
     string(REPLACE
@@ -50,12 +50,12 @@ if(NOT _mp7_memory MATCHES "MP7_DI_RUNTIME_PATCH")
         _mp7_memory "${_mp7_memory}")
     string(REPLACE
         "    if (addr >= HW_REG_BASE && addr < HW_REG_BASE + HW_REG_SIZE) {\n        hw_write16_hle(this, addr, val);"
-        "    if (mp7_di_is_register(addr)) { mp7_di_write(this, addr, val, 2); return; }\n    if (addr >= HW_REG_BASE && addr < HW_REG_BASE + HW_REG_SIZE) {\n        hw_write16_hle(this, addr, val);"
+        "    if (mp7_di_is_register(addr)) { mp7_di_write(this, addr, val, 2); mp7_di_poll(&g_ctx, this); return; }\n    if (addr >= HW_REG_BASE && addr < HW_REG_BASE + HW_REG_SIZE) {\n        hw_write16_hle(this, addr, val);"
         _mp7_memory "${_mp7_memory}")
 
     string(REPLACE
         "    // Intercept HW register writes for HLE\n    if (addr >= HW_REG_BASE && addr < HW_REG_BASE + HW_REG_SIZE) {"
-        "    if (mp7_di_is_register(addr)) { mp7_di_write(this, addr, val, 4); return; }\n    // Intercept HW register writes for HLE\n    if (addr >= HW_REG_BASE && addr < HW_REG_BASE + HW_REG_SIZE) {"
+        "    if (mp7_di_is_register(addr)) { mp7_di_write(this, addr, val, 4); mp7_di_poll(&g_ctx, this); return; }\n    // Intercept HW register writes for HLE\n    if (addr >= HW_REG_BASE && addr < HW_REG_BASE + HW_REG_SIZE) {"
         _mp7_memory "${_mp7_memory}")
 
     # Remove the placeholder PI-DI pulse. The new device asserts PI_CAUSE_DI
