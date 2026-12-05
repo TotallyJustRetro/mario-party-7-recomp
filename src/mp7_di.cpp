@@ -212,12 +212,13 @@ void execute_command(Memory* mem) {
         }
         break;
 
-    case 0xE0: // DVDLowRequestError (immediate-data result)
+    case 0xE0: { // DVDLowRequestError (immediate-data result)
         const uint32_t drive_state = is_disc_mounted() ? d.drive_state : 2u;
         d.diimmbuf = (drive_state << 24) | d.drive_error;
         d.drive_error = kDriveErrorNone;
         success = true;
         break;
+    }
 
     case 0xAB: // DVDLowSeek
     case 0xE3: // DVDLowStopMotor
