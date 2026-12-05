@@ -146,7 +146,7 @@ if(MP7_STARTUP_TRACE)
     # Some related functions are split across source files, so do not assume
     # they share recomp_0036.cpp with fn_80147084.
     set(MP7_EXTRA_TRACE_SOURCES)
-    foreach(_mp7_followup_function IN ITEMS "fn_80147774" "fn_80147784" "fn_801477b4")
+    foreach(_mp7_followup_function IN ITEMS "fn_80147774" "fn_80147784" "fn_801477b4" "fn_800a9c34" "fn_800a9c3c")
         mp7_instrument_discovered("${_mp7_followup_function}" _mp7_followup_source)
         list(APPEND MP7_EXTRA_TRACE_SOURCES "${_mp7_followup_source}")
     endforeach()
