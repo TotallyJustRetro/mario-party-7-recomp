@@ -165,6 +165,21 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
             string(REPLACE "." "\\." _mp7_lookup_object_regex "${_mp7_lookup_source_name}.obj")
             list(FILTER MP7_PREBUILT_GAME_OBJECTS EXCLUDE REGEX "${_mp7_lookup_object_regex}$")
         endif()
+
+        # Remove the stale matrix objects for any newly instrumented callback/IRQ files.
+        foreach(_mp7_extra_source IN ITEMS "${MP7_CALLBACK_TRACE_SOURCE}" "${MP7_DVD_IRQ_TRACE_SOURCE}")
+            if(_mp7_extra_source
+               AND NOT _mp7_extra_source STREQUAL MP7_STARTUP_TRACE_SOURCE
+               AND NOT _mp7_extra_source STREQUAL MP7_PARENT_TRACE_SOURCE
+               AND NOT _mp7_extra_source STREQUAL MP7_RESOURCE_TRACE_SOURCE
+               AND NOT _mp7_extra_source STREQUAL MP7_PARSER_TRACE_SOURCE
+               AND NOT _mp7_extra_source STREQUAL MP7_PATH_LOOKUP_TRACE_SOURCE)
+                get_filename_component(_mp7_extra_source_name "${_mp7_extra_source}" NAME)
+                string(REPLACE "." "\\." _mp7_extra_object_regex "${_mp7_extra_source_name}.obj")
+                list(FILTER MP7_PREBUILT_GAME_OBJECTS EXCLUDE REGEX "${_mp7_extra_object_regex}$")
+            endif()
+        endforeach()
+
         set(MP7_GAME_OBJECTS ${MP7_PREBUILT_GAME_OBJECTS})
         add_library(mp7_parent_trace OBJECT "${MP7_PARENT_TRACE_SOURCE}")
         target_include_directories(mp7_parent_trace PRIVATE
@@ -227,6 +242,41 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
             endif()
             list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_path_lookup_trace>)
         endif()
+
+        # Compile one extra object per distinct generated source file containing
+        # the newly instrumented callback and DVD interrupt handler.
+        set(_mp7_extra_trace_sources)
+        foreach(_mp7_extra_source IN ITEMS "${MP7_CALLBACK_TRACE_SOURCE}" "${MP7_DVD_IRQ_TRACE_SOURCE}")
+            if(_mp7_extra_source
+               AND NOT _mp7_extra_source STREQUAL MP7_STARTUP_TRACE_SOURCE
+               AND NOT _mp7_extra_source STREQUAL MP7_PARENT_TRACE_SOURCE
+               AND NOT _mp7_extra_source STREQUAL MP7_RESOURCE_TRACE_SOURCE
+               AND NOT _mp7_extra_source STREQUAL MP7_PARSER_TRACE_SOURCE
+               AND NOT _mp7_extra_source STREQUAL MP7_PATH_LOOKUP_TRACE_SOURCE)
+                list(FIND _mp7_extra_trace_sources "${_mp7_extra_source}" _mp7_extra_source_index)
+                if(_mp7_extra_source_index EQUAL -1)
+                    list(APPEND _mp7_extra_trace_sources "${_mp7_extra_source}")
+                endif()
+            endif()
+        endforeach()
+
+        set(_mp7_extra_trace_index 0)
+        foreach(_mp7_extra_source IN LISTS _mp7_extra_trace_sources)
+            set(_mp7_extra_target "mp7_extra_trace_${_mp7_extra_trace_index}")
+            add_library(${_mp7_extra_target} OBJECT "${_mp7_extra_source}")
+            target_include_directories(${_mp7_extra_target} PRIVATE
+                "${MP7_RECOMP_DIR}"
+                "${gcrecomp_SOURCE_DIR}/include")
+            set_property(TARGET ${_mp7_extra_target} PROPERTY CXX_SCAN_FOR_MODULES OFF)
+            if(MSVC)
+                target_compile_options(${_mp7_extra_target} PRIVATE /W0 /bigobj)
+            else()
+                target_compile_options(${_mp7_extra_target} PRIVATE
+                    -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
+            endif()
+            list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:${_mp7_extra_target}>)
+            math(EXPR _mp7_extra_trace_index "${_mp7_extra_trace_index} + 1")
+        endforeach()
     endif()
 else()
     add_library(mp7_recompiled_game OBJECT ${MP7_SELECTED_GAME_SOURCES})
