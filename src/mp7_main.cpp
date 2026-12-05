@@ -24,6 +24,7 @@
 #include <condition_variable>
 #include <deque>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -139,6 +140,15 @@ bool load_dol_into_guest_memory(const DiscBootInfo& disc, Memory& mem,
 
         const uint64_t file_position = uint64_t(disc.dol_offset) + file_offset;
         const uint64_t guest_end = uint64_t(address) + size;
+        constexpr uint32_t kReservedMainThreadAddress = 0x80003800u;
+        constexpr uint32_t kReservedMainThreadSize = 0x318u;
+        if (address < kReservedMainThreadAddress + kReservedMainThreadSize &&
+            guest_end > kReservedMainThreadAddress) {
+            cn_log(2, "[memory audit] DOL section overlaps reserved main-thread TCB: %s%u 0x%08X-0x%08llX intersects 0x%08X-0x%08X.",
+                   kind, index, address, static_cast<unsigned long long>(guest_end),
+                   kReservedMainThreadAddress,
+                   kReservedMainThreadAddress + kReservedMainThreadSize);
+        }
         if (file_position > disc.image_size || size > disc.image_size - file_position ||
             file_position > std::numeric_limits<uint32_t>::max()) {
             error = "A DOL section points outside the selected disc image.";
@@ -402,6 +412,16 @@ int main(int argc, char** argv) {
         show_error("Cruise Navigator - Disc Error", extraction_error);
         return 1;
     }
+
+    // Keep the startup memory audit focused on the low-memory current-thread
+    // pointer and the original main-thread TCB reservation. Diagnostic only.
+#ifdef _WIN32
+    _putenv_s("GCRECOMP_WATCH", "0x800000E4:4,0x80003800:0x318");
+    _putenv_s("GCRECOMP_WATCH_MAX", "512");
+#else
+    setenv("GCRECOMP_WATCH", "0x800000E4:4,0x80003800:0x318", 1);
+    setenv("GCRECOMP_WATCH_MAX", "512", 1);
+#endif
 
     cn_log(0, "Initializing gcrecomp runtime.");
     if (!runtime_init()) {
