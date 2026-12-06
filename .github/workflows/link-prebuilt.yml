@@ -95,6 +95,36 @@ jobs:
               }
             }
           }
+
+          "" | Add-Content -LiteralPath $result
+          "===== REL module-relative continuation lookup =====" | Add-Content -LiteralPath $result
+          $relFiles = @(Get-ChildItem -LiteralPath $generated -Recurse -File -Filter "rel_*.cpp")
+          "REL source files: $($relFiles.Count)" | Add-Content -LiteralPath $result
+          foreach ($file in $relFiles) {
+            ("REL SOURCE " + $file.FullName) | Add-Content -LiteralPath $result
+          }
+          foreach ($needle in @("0x00005184", "0x000051B0", "0x0000536C", "0x00005378", "0x805D5184", "0x805D51B0", "0x805D536C")) {
+            "" | Add-Content -LiteralPath $result
+            "----- $needle -----" | Add-Content -LiteralPath $result
+            $hits = @($relFiles | Select-String -SimpleMatch -Pattern $needle -Context 8,12)
+            if ($hits.Count -eq 0) {
+              "No literal match in REL C++ sources." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 30) {
+              ("{0}:{1}: {2}" -f $hit.Path, $hit.LineNumber, $hit.Line.Trim()) | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+          $relFunctions = @($relFiles | Select-String -Pattern '^void (?:fn|func)_[A-Fa-f0-9_]+' | Select-Object -First 100)
+          "" | Add-Content -LiteralPath $result
+          "===== First 100 REL generated function definitions =====" | Add-Content -LiteralPath $result
+          foreach ($hit in $relFunctions) {
+            ("{0}:{1}: {2}" -f $hit.Path, $hit.LineNumber, $hit.Line.Trim()) | Add-Content -LiteralPath $result
+          }
           Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Upload early guest function address lookup
