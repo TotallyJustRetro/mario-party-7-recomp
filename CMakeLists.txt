@@ -359,6 +359,23 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
         endif()
         list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_local_context_resume>)
     endif()
+
+    # The generated registration table now includes synthetic entries for
+    # saved mid-function PCs. Exclude the stale prebuilt registry and compile
+    # the patched recomp_register.cpp so those entries are present at runtime.
+    list(FILTER MP7_GAME_OBJECTS EXCLUDE REGEX "recomp_register\\.cpp\\.obj$")
+    add_library(mp7_context_resume_registry OBJECT "${MP7_RECOMP_DIR}/recomp_register.cpp")
+    target_include_directories(mp7_context_resume_registry PRIVATE
+        "${MP7_RECOMP_DIR}"
+        "${gcrecomp_SOURCE_DIR}/include")
+    set_property(TARGET mp7_context_resume_registry PROPERTY CXX_SCAN_FOR_MODULES OFF)
+    if(MSVC)
+        target_compile_options(mp7_context_resume_registry PRIVATE /W0 /bigobj)
+    else()
+        target_compile_options(mp7_context_resume_registry PRIVATE
+            -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
+    endif()
+    list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_context_resume_registry>)
 else()
     add_library(mp7_recompiled_game OBJECT ${MP7_SELECTED_GAME_SOURCES})
     target_include_directories(mp7_recompiled_game PRIVATE
