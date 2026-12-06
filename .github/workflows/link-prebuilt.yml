@@ -97,6 +97,15 @@ jobs:
           }
           Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
+      - name: Upload early guest function address lookup
+        uses: actions/upload-artifact@v4
+        with:
+          name: stalled-guest-function-lookup-early
+          path: stalled-guest-function.txt
+          if-no-files-found: error
+          retention-days: 7
+
+
       - name: Inspect observed main-thread return sites
         shell: powershell
         run: |
