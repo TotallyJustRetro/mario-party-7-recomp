@@ -132,7 +132,7 @@ if(NOT _mp7_context_guest_text MATCHES "MP7_CONTEXT_TRANSFER_TO_GUEST")
     endif()
 
     string(SUBSTRING "${_mp7_context_guest_text}" ${_mp7_context_guest_start} -1 _mp7_context_guest_tail)
-    string(REGEX MATCH "\\r?\\n}([ \\t\\r\\n]*)\\r?\\n[ \\t]*// ---- (fn|func)_[A-Za-z0-9_]+" _mp7_context_guest_end_match
+    string(REGEX MATCH "\r?\n}([ \t\r\n]*)\r?\n[ \t]*// ---- (fn|func)_[A-Za-z0-9_]+" _mp7_context_guest_end_match
         "${_mp7_context_guest_tail}")
     if(NOT _mp7_context_guest_end_match)
         message(FATAL_ERROR "Cannot install MP7 context-transfer branch: could not bound func_8000B7A0.")
