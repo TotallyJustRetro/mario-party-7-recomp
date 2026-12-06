@@ -356,8 +356,12 @@ bool write_guest_ram_dump(const PPCContext& context, const Memory& memory,
     if (!parent.empty()) {
         std::error_code directory_error;
         std::filesystem::create_directories(parent, directory_error);
-        if (directory_error && !std::filesystem::is_directory(parent)) {
-            error = "Could not create the RAM dump directory: " + directory_error.message();
+        std::error_code status_error;
+        const bool parent_is_directory = std::filesystem::is_directory(parent, status_error);
+        if (directory_error || status_error || !parent_is_directory) {
+            const std::error_code& reported_error = directory_error ? directory_error : status_error;
+            error = "Could not create the RAM dump directory";
+            if (reported_error) error += ": " + reported_error.message();
             return false;
         }
     }
@@ -399,6 +403,14 @@ bool write_guest_ram_dump(const PPCContext& context, const Memory& memory,
     dump.close();
     if (!dump) {
         error = "The RAM dump could not be finalized: " + saved_path;
+        return false;
+    }
+
+    std::error_code size_error;
+    const uintmax_t actual_size = std::filesystem::file_size(output_path, size_error);
+    if (size_error || actual_size != header.total_size) {
+        error = "The RAM dump file size did not match the expected snapshot size: " + saved_path;
+        if (size_error) error += " (" + size_error.message() + ")";
         return false;
     }
 
