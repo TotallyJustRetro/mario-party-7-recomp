@@ -898,6 +898,27 @@ if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_LABEL_900000CC")
     string(REPLACE "${_mp7_bootmp7_rel_label_needle}" "${_mp7_bootmp7_rel_label_replacement}"
         _mp7_bootmp7_rel_resume_text "${_mp7_bootmp7_rel_resume_text}")
 endif()
+if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_LABEL_900027E4")
+    set(_mp7_bootmp7_rel_label_27e4_needle "    // 0x900027E4: addi\n")
+    set(_mp7_bootmp7_rel_label_27e4_replacement "label_900027E4: // MP7_BOOTMP7_RESUME_LABEL_900027E4\n    // 0x900027E4: addi\n")
+    string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_label_27e4_needle}" _mp7_bootmp7_rel_label_27e4_pos)
+    if(_mp7_bootmp7_rel_label_27e4_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find the 0x900027E4 continuation instruction in bootmp7Dll.")
+    endif()
+    string(REPLACE "${_mp7_bootmp7_rel_label_27e4_needle}" "${_mp7_bootmp7_rel_label_27e4_replacement}"
+        _mp7_bootmp7_rel_resume_text "${_mp7_bootmp7_rel_resume_text}")
+endif()
+
+if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_LABEL_90002860")
+    set(_mp7_bootmp7_rel_label_2860_needle "    // 0x90002860: bl\n")
+    set(_mp7_bootmp7_rel_label_2860_replacement "label_90002860: // MP7_BOOTMP7_RESUME_LABEL_90002860\n    // 0x90002860: bl\n")
+    string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_label_2860_needle}" _mp7_bootmp7_rel_label_2860_pos)
+    if(_mp7_bootmp7_rel_label_2860_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find the 0x90002860 continuation instruction in bootmp7Dll.")
+    endif()
+    string(REPLACE "${_mp7_bootmp7_rel_label_2860_needle}" "${_mp7_bootmp7_rel_label_2860_replacement}"
+        _mp7_bootmp7_rel_resume_text "${_mp7_bootmp7_rel_resume_text}")
+endif()
 file(WRITE "${_mp7_bootmp7_rel_resume_source}" "${_mp7_bootmp7_rel_resume_text}")
 
 file(READ "${_mp7_bootmp7_rel_resume_registry}" _mp7_bootmp7_rel_registry_text)
@@ -932,6 +953,14 @@ void func_900024E4(PPCContext* ctx, Memory* mem) {
     if (ctx->pc == base[1] + 0x26D0u) {
         ctx->pc = 0;
         goto label_900026D0;
+    }
+    if (ctx->pc == base[1] + 0x27E4u) {
+        ctx->pc = 0;
+        goto label_900027E4;
+    }
+    if (ctx->pc == base[1] + 0x2860u) {
+        ctx->pc = 0;
+        goto label_90002860;
     } // MP7_BOOTMP7_RESUME_ENTRY_900026D0
 ]=])
     string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_entry_26d0_needle}" _mp7_bootmp7_rel_entry_26d0_pos)
@@ -961,6 +990,18 @@ if(NOT _mp7_bootmp7_rel_registry_text MATCHES "MP7_BOOTMP7_REL_DISPATCH_ENTRY_90
     // MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026D0
     {1u, 0x26D0u, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
         ctx->pc = rel_bootmp7Dll::base[1] + 0x26D0u;
+        rel_bootmp7Dll::func_900024E4(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    }},
+    // MP7_BOOTMP7_REL_DISPATCH_ENTRY_900027E4
+    {1u, 0x27E4u, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = rel_bootmp7Dll::base[1] + 0x27E4u;
+        rel_bootmp7Dll::func_900024E4(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    }},
+    // MP7_BOOTMP7_REL_DISPATCH_ENTRY_90002860
+    {1u, 0x2860u, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = rel_bootmp7Dll::base[1] + 0x2860u;
         rel_bootmp7Dll::func_900024E4(ctx, mem);
         throw gcrecomp::GuestContextTransfer{ctx->lr};
     }},
