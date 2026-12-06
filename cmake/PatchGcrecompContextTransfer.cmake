@@ -284,5 +284,92 @@ if(NOT _mp7_context_guest_text MATCHES "MP7_CONTEXT_TRANSFER_TO_GUEST")
     file(WRITE "${_mp7_context_guest_source}" "${_mp7_context_guest_text}")
 endif()
 
+
+# The save-context continuation 0x8000E920 belongs to fn_8000e8f4 itself.
+# OSLoadContext later runs from the same generated function at 0x8000EA58.
+# Catch that one restore locally so its C++ caller frame survives; then resume
+# at the exact instruction label rather than unwinding to the guest root.
+file(GLOB _mp7_local_context_candidates "\${MP7_RECOMP_DIR}/recomp_*.cpp")
+set(_mp7_local_context_source "")
+set(_mp7_local_context_text "")
+foreach(_candidate IN LISTS _mp7_local_context_candidates)
+    file(READ "\${_candidate}" _candidate_text)
+    string(FIND "\${_candidate_text}" "void fn_8000e8f4(PPCContext* ctx, Memory* mem) {" _candidate_fn_pos)
+    if(NOT _candidate_fn_pos EQUAL -1)
+        if(_mp7_local_context_source)
+            message(FATAL_ERROR "Multiple generated sources define fn_8000e8f4; local context resume is ambiguous.")
+        endif()
+        set(_mp7_local_context_source "\${_candidate}")
+        set(_mp7_local_context_text "\${_candidate_text}")
+    endif()
+endforeach()
+if(NOT _mp7_local_context_source)
+    message(FATAL_ERROR "Cannot install local context resume: fn_8000e8f4 was not found.")
+endif()
+
+if(NOT _mp7_local_context_text MATCHES "MP7_LOCAL_CONTEXT_RESUME_8000E920")
+    set(_mp7_local_context_signature "void fn_8000e8f4(PPCContext* ctx, Memory* mem) {")
+    string(FIND "\${_mp7_local_context_text}" "\${_mp7_local_context_signature}" _mp7_local_fn_start)
+    string(SUBSTRING "\${_mp7_local_context_text}" \${_mp7_local_fn_start} -1 _mp7_local_fn_tail)
+    string(REGEX MATCH "\\r?\\n}([ \\t\\r\\n]*)\\r?\\n[ \\t]*// ---- (fn|func)_[A-Za-z0-9_]+" _mp7_local_fn_end_match
+        "\${_mp7_local_fn_tail}")
+    if(NOT _mp7_local_fn_end_match)
+        message(FATAL_ERROR "Cannot bound fn_8000e8f4 while installing local context resume.")
+    endif()
+    string(FIND "\${_mp7_local_fn_tail}" "\${_mp7_local_fn_end_match}" _mp7_local_fn_end)
+    string(REGEX MATCH "^\\r?\\n}" _mp7_local_fn_close "\${_mp7_local_fn_end_match}")
+    string(LENGTH "\${_mp7_local_fn_close}" _mp7_local_fn_close_len)
+    math(EXPR _mp7_local_fn_block_len "\${_mp7_local_fn_end} + \${_mp7_local_fn_close_len}")
+    string(SUBSTRING "\${_mp7_local_context_text}" 0 \${_mp7_local_fn_start} _mp7_local_prefix)
+    string(SUBSTRING "\${_mp7_local_context_text}" \${_mp7_local_fn_start} \${_mp7_local_fn_block_len} _mp7_local_fn_block)
+    math(EXPR _mp7_local_fn_suffix_start "\${_mp7_local_fn_start} + \${_mp7_local_fn_block_len}")
+    string(SUBSTRING "\${_mp7_local_context_text}" \${_mp7_local_fn_suffix_start} -1 _mp7_local_suffix)
+
+    set(_mp7_local_resume_needle [=[
+    // 0x8000E920: mr
+    ctx->r[30] = ctx->r[3] | ctx->r[3];]=])
+    string(FIND "\${_mp7_local_fn_block}" "\${_mp7_local_resume_needle}" _mp7_local_resume_pos)
+    if(_mp7_local_resume_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install local context resume: instruction 0x8000E920 was not found in fn_8000e8f4.")
+    endif()
+    set(_mp7_local_resume_replacement [=[
+label_8000E920: // MP7_LOCAL_CONTEXT_RESUME_8000E920
+    // 0x8000E920: mr
+    ctx->r[30] = ctx->r[3] | ctx->r[3];]=])
+    string(REPLACE "\${_mp7_local_resume_needle}" "\${_mp7_local_resume_replacement}"
+        _mp7_local_fn_block "\${_mp7_local_fn_block}")
+
+    set(_mp7_local_load_needle [=[
+    // 0x8000EA58: bl
+    ctx->lr = 0x8000EA5Cu; func_8000B7A0(ctx, mem); // bl]=])
+    string(FIND "\${_mp7_local_fn_block}" "\${_mp7_local_load_needle}" _mp7_local_load_pos)
+    if(_mp7_local_load_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install local context resume: OSLoadContext call at 0x8000EA58 was not found in fn_8000e8f4.")
+    endif()
+    set(_mp7_local_load_replacement [=[
+    // 0x8000EA58: bl
+    try {
+        ctx->lr = 0x8000EA5Cu; func_8000B7A0(ctx, mem); // bl
+    } catch (const gcrecomp::GuestContextTransfer& transfer) {
+        if (transfer.target == 0x8000E920u) {
+            std::fprintf(stderr,
+                         "[gcrecomp context] local resume target=0x%08X in fn_8000e8f4\n",
+                         transfer.target);
+            std::fflush(stderr);
+            goto label_8000E920;
+        }
+        throw;
+    } // MP7_LOCAL_CONTEXT_RESUME_8000E920]=])
+    string(REPLACE "\${_mp7_local_load_needle}" "\${_mp7_local_load_replacement}"
+        _mp7_local_fn_block "\${_mp7_local_fn_block}")
+
+    set(_mp7_local_context_text
+        "\${_mp7_local_prefix}\${_mp7_local_fn_block}\${_mp7_local_suffix}")
+    file(WRITE "\${_mp7_local_context_source}" "\${_mp7_local_context_text}")
+endif()
+
+set(MP7_CONTEXT_LOCAL_RESUME_SOURCE "\${_mp7_local_context_source}")
+message(STATUS "MP7 local context continuation support installed in \${_mp7_local_context_source}.")
+
 set(MP7_CONTEXT_TRANSFER_SOURCE "${_mp7_context_guest_source}")
 message(STATUS "MP7 guest context-transfer support installed.")
