@@ -320,7 +320,7 @@ struct CruiseNavigatorRamDumpHeader {
 };
 #pragma pack(pop)
 
-static_assert(sizeof(CruiseNavigatorRamDumpHeader) == 76,
+static_assert(sizeof(CruiseNavigatorRamDumpHeader) == 84,
               "Cruise Navigator RAM dump header layout changed.");
 
 bool write_guest_ram_dump(const PPCContext& context, const Memory& memory,
