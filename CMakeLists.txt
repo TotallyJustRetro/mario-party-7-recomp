@@ -49,6 +49,7 @@ FetchContent_MakeAvailable(gcrecomp)
 # Always retain the small thread-local guest-context tracker used by the
 # one-shot stall snapshot. High-volume audit output remains opt-in below.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompGuestContext.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompPadStateSync.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompInputAudit.cmake")
 if(MP7_ENABLE_INPUT_DIAGNOSTICS)
     target_compile_definitions(gcrecomp_runtime PRIVATE MP7_ENABLE_INPUT_DIAGNOSTICS=1)

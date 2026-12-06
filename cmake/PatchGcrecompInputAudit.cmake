@@ -47,7 +47,7 @@ if(NOT _mp7_pad_text MATCHES "MP7_PAD_READ_AUDIT")
     // MP7_PAD_READ_AUDIT: prove whether guest PADRead reaches the HLE bridge.
     static uint64_t mp7_pad_read_calls = 0;
     static PadState mp7_last_pad_read{};
-    const PadState& mp7_pad0 = g_pad[0];
+    const PadState mp7_pad0 = get_pad_state(0);
     if (mp7_pad_read_calls == 0 ||
         mp7_pad0.buttons != mp7_last_pad_read.buttons ||
         mp7_pad0.stick_x != mp7_last_pad_read.stick_x || mp7_pad0.stick_y != mp7_last_pad_read.stick_y ||
