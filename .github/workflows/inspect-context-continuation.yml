@@ -248,7 +248,7 @@ jobs:
                 "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
               }
             } else {
-              $hits = @(Select-String -LiteralPath $path -Pattern "main\\(|fn_8000e8f4|PPCContext|Memory\\*")
+              $hits = @(Select-String -LiteralPath $path -Pattern "main\(|fn_8000e8f4|PPCContext|Memory\*")
               foreach ($hit in $hits | Select-Object -First 30) {
                 "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
               }
