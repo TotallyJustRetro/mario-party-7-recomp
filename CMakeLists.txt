@@ -447,6 +447,49 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
         list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_worker_wait_resume>)
     endif()
 
+    # fn_8003d244 owns the next saved caller return at 0x8003D5A0.
+    # It may share a TU with one of the other resume patches, so avoid compiling
+    # the same generated source twice.
+    get_filename_component(_mp7_worker_loop_resume_source_name
+        "${MP7_CONTEXT_WORKER_LOOP_RESUME_SOURCE}" NAME)
+    set(_mp7_worker_loop_resume_source_already_built OFF)
+    foreach(_mp7_existing_source IN ITEMS
+        "${MP7_STARTUP_TRACE_SOURCE}"
+        "${MP7_PARENT_TRACE_SOURCE}"
+        "${MP7_RESOURCE_TRACE_SOURCE}"
+        "${MP7_PARSER_TRACE_SOURCE}"
+        "${MP7_PATH_LOOKUP_TRACE_SOURCE}"
+        "${MP7_CONTEXT_TRANSFER_SOURCE}"
+        "${MP7_CONTEXT_LOCAL_RESUME_SOURCE}"
+        "${MP7_CONTEXT_WORKER_CALLER_RESUME_SOURCE}"
+        "${MP7_CONTEXT_WORKER_WAIT_RESUME_SOURCE}"
+        ${MP7_EXTRA_TRACE_SOURCES})
+        if(_mp7_existing_source)
+            get_filename_component(_mp7_existing_source_name "${_mp7_existing_source}" NAME)
+            if("${_mp7_existing_source_name}" STREQUAL "${_mp7_worker_loop_resume_source_name}")
+                set(_mp7_worker_loop_resume_source_already_built ON)
+            endif()
+        endif()
+    endforeach()
+    if(NOT _mp7_worker_loop_resume_source_already_built)
+        string(REPLACE "." "\\." _mp7_worker_loop_resume_object_regex
+            "${_mp7_worker_loop_resume_source_name}.obj")
+        list(FILTER MP7_GAME_OBJECTS EXCLUDE REGEX "${_mp7_worker_loop_resume_object_regex}$")
+        add_library(mp7_worker_loop_resume OBJECT
+            "${MP7_CONTEXT_WORKER_LOOP_RESUME_SOURCE}")
+        target_include_directories(mp7_worker_loop_resume PRIVATE
+            "${MP7_RECOMP_DIR}"
+            "${gcrecomp_SOURCE_DIR}/include")
+        set_property(TARGET mp7_worker_loop_resume PROPERTY CXX_SCAN_FOR_MODULES OFF)
+        if(MSVC)
+            target_compile_options(mp7_worker_loop_resume PRIVATE /W0 /bigobj)
+        else()
+            target_compile_options(mp7_worker_loop_resume PRIVATE
+                -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
+        endif()
+        list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_worker_loop_resume>)
+    endif()
+
     # The generated registration table now includes synthetic entries for
     # saved mid-function PCs. Exclude the stale prebuilt registry and compile
     # the patched recomp_register.cpp so those entries are present at runtime.
