@@ -51,6 +51,8 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompMP7Scheduler.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompDI.cmake")
 # Emulate the AI streaming clock/sample counter used by MP7 startup.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompAI.cmake")
+# Deliver GP Pixel Engine Token and Finish interrupts to the guest PE handlers.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompPE.cmake")
 # Capture coherent guest/scheduler/device state after a watchdog stall request.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompStallDiagnostics.cmake")
 
