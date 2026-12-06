@@ -75,7 +75,7 @@ jobs:
           $files = Get-ChildItem -Path $generated -Recurse -File -Include "*.cpp", "*.h"
           $result = Join-Path $env:GITHUB_WORKSPACE "stalled-guest-function.txt"
           "Cruise Navigator guest startup address lookup" | Set-Content -LiteralPath $result -Encoding utf8
-          foreach ($needle in @("800B4FD8", "800BA65C")) {
+          foreach ($needle in @("800B4FD8", "800BA65C", "805D5184", "805D51B0", "805D536C")) {
             "" | Add-Content -LiteralPath $result
             "===== $needle =====" | Add-Content -LiteralPath $result
             $hits = @($files | Select-String -Pattern $needle -SimpleMatch)
@@ -130,7 +130,7 @@ jobs:
             "---" | Add-Content -LiteralPath $result
           }
 
-          foreach ($address in @("0x8003C3A4", "0x8000EA5C", "0x800AD610", "0x800B8590", "0x800A48C4", "0x80072530", "0x8007258C")) {
+          foreach ($address in @("0x8003C3A4", "0x8000EA5C", "0x800AD610", "0x800B8590", "0x800A48C4", "0x80072530", "0x8007258C", "0x805D5184", "0x805D51B0", "0x805D536C")) {
             "" | Add-Content -LiteralPath $result
             "===== RETURN-SITE REFERENCES $address =====" | Add-Content -LiteralPath $result
             $hits = @($files | Select-String -SimpleMatch -Pattern $address)
