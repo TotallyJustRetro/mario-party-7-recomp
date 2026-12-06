@@ -119,6 +119,26 @@ jobs:
               "---" | Add-Content -LiteralPath $result
             }
           }
+          # REL generated source names use the 0x90000000 virtual address space.
+          # The live RAM address 0x805Dxxxx is a relocated runtime address, so search
+          # the corresponding 0x9000xxxx offsets as well as the raw 0x805D address.
+          foreach ($needle in @("90005184", "900051B0", "9000536C", "90005378")) {
+            "" | Add-Content -LiteralPath $result
+            "----- REL virtual address $needle -----" | Add-Content -LiteralPath $result
+            $hits = @($relFiles | Select-String -SimpleMatch -Pattern $needle -Context 12,18)
+            if ($hits.Count -eq 0) {
+              "No matching 0x9000xxxx address in REL C++ sources." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 40) {
+              ("{0}:{1}: {2}" -f $hit.Path, $hit.LineNumber, $hit.Line.Trim()) | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
           $relFunctions = @($relFiles | Select-String -Pattern '^void (?:fn|func)_[A-Fa-f0-9_]+' | Select-Object -First 100)
           "" | Add-Content -LiteralPath $result
           "===== First 100 REL generated function definitions =====" | Add-Content -LiteralPath $result
