@@ -900,7 +900,7 @@ if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_LABEL_900000CC")
 endif()
 if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_LABEL_900027E4")
     set(_mp7_bootmp7_rel_label_27e4_needle "    // 0x900027E4: addi\n")
-    set(_mp7_bootmp7_rel_label_27e4_replacement "label_900027E4: // MP7_BOOTMP7_RESUME_LABEL_900027E4\n    // 0x900027E4: addi\n")
+    set(_mp7_bootmp7_rel_label_27e4_replacement "mp7_resume_label_900027E4: // MP7_BOOTMP7_RESUME_LABEL_900027E4\n    // 0x900027E4: addi\n")
     string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_label_27e4_needle}" _mp7_bootmp7_rel_label_27e4_pos)
     if(_mp7_bootmp7_rel_label_27e4_pos EQUAL -1)
         message(FATAL_ERROR "Cannot find the 0x900027E4 continuation instruction in bootmp7Dll.")
@@ -911,7 +911,7 @@ endif()
 
 if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_LABEL_90002860")
     set(_mp7_bootmp7_rel_label_2860_needle "    // 0x90002860: bl\n")
-    set(_mp7_bootmp7_rel_label_2860_replacement "label_90002860: // MP7_BOOTMP7_RESUME_LABEL_90002860\n    // 0x90002860: bl\n")
+    set(_mp7_bootmp7_rel_label_2860_replacement "mp7_resume_label_90002860: // MP7_BOOTMP7_RESUME_LABEL_90002860\n    // 0x90002860: bl\n")
     string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_label_2860_needle}" _mp7_bootmp7_rel_label_2860_pos)
     if(_mp7_bootmp7_rel_label_2860_pos EQUAL -1)
         message(FATAL_ERROR "Cannot find the 0x90002860 continuation instruction in bootmp7Dll.")
@@ -952,15 +952,15 @@ if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_ENTRY_900026D0")
 void func_900024E4(PPCContext* ctx, Memory* mem) {
     if (ctx->pc == base[1] + 0x26D0u) {
         ctx->pc = 0;
-        goto label_900026D0;
+        goto mp7_resume_label_900026D0;
     }
     if (ctx->pc == base[1] + 0x27E4u) {
         ctx->pc = 0;
-        goto label_900027E4;
+        goto mp7_resume_label_900027E4;
     }
     if (ctx->pc == base[1] + 0x2860u) {
         ctx->pc = 0;
-        goto label_90002860;
+        goto mp7_resume_label_90002860;
     } // MP7_BOOTMP7_RESUME_ENTRY_900026D0
 ]=])
     string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_entry_26d0_needle}" _mp7_bootmp7_rel_entry_26d0_pos)
@@ -973,7 +973,7 @@ endif()
 
 if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_LABEL_900026D0")
     set(_mp7_bootmp7_rel_label_26d0_needle "    // 0x900026D0: bl\n")
-    set(_mp7_bootmp7_rel_label_26d0_replacement "label_900026D0: // MP7_BOOTMP7_RESUME_LABEL_900026D0\n    // 0x900026D0: bl\n")
+    set(_mp7_bootmp7_rel_label_26d0_replacement "mp7_resume_label_900026D0: // MP7_BOOTMP7_RESUME_LABEL_900026D0\n    // 0x900026D0: bl\n")
     string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_label_26d0_needle}" _mp7_bootmp7_rel_label_26d0_pos)
     if(_mp7_bootmp7_rel_label_26d0_pos EQUAL -1)
         message(FATAL_ERROR "Cannot find the 0x900026D0 continuation instruction in bootmp7Dll.")
