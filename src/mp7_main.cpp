@@ -13,6 +13,7 @@
 #include "gcrecomp/runtime.h"
 #include "gcrecomp/gp/gp.h"
 #include "gcrecomp/hw/gc_hw.h"
+#include "gcrecomp/hw/os_defs.h"
 #include "gcrecomp/audio/audio.h"
 #include "gcrecomp/input/input.h"
 #include "mp7_disc.h"
@@ -489,10 +490,10 @@ int main(int argc, char** argv) {
     // Keep the startup memory audit focused on the low-memory current-thread
     // pointer and the original main-thread TCB reservation. Diagnostic only.
 #ifdef _WIN32
-    _putenv_s("GCRECOMP_WATCH", "0x800000E4:4,0x80003800:0x318");
+    _putenv_s("GCRECOMP_WATCH", "0x800000E4:4,0x80003800:0x318,0x803FF000:0x318");
     _putenv_s("GCRECOMP_WATCH_MAX", "512");
 #else
-    setenv("GCRECOMP_WATCH", "0x800000E4:4,0x80003800:0x318", 1);
+    setenv("GCRECOMP_WATCH", "0x800000E4:4,0x80003800:0x318,0x803FF000:0x318", 1);
     setenv("GCRECOMP_WATCH_MAX", "512", 1);
 #endif
 
@@ -534,6 +535,31 @@ int main(int argc, char** argv) {
         runtime_shutdown();
         return 1;
     }
+
+    // GP7E01's text0 section occupies 0x80003100-0x800056C0, overlapping
+    // gcrecomp's generic bootstrap OSThread at 0x80003800. The DOL loader
+    // overwrites that memory, and later scheduler state writes would land in
+    // the game's text section. Relocate the bootstrap TCB into the unused
+    // gap immediately below OS_ARENA_LO (the DOL/BSS ends below 0x80300000).
+    constexpr uint32_t kMp7BootstrapThreadAddress = 0x803FF000u;
+    const uint32_t previous_bootstrap_thread = g_mem.read32(hw::OS_CURRENT_THREAD);
+    const uint32_t bootstrap_thread_end =
+        kMp7BootstrapThreadAddress + os::OSThread::SIZE;
+    if (kMp7BootstrapThreadAddress < Memory::MAIN_RAM_BASE ||
+        bootstrap_thread_end > g_mem.read32(hw::OS_ARENA_LO)) {
+        show_error("Cruise Navigator - Thread Setup Error",
+                   "The safe bootstrap thread reservation does not fit below the game arena.");
+        runtime_shutdown();
+        return 1;
+    }
+    g_mem.write32(hw::OS_CURRENT_THREAD, kMp7BootstrapThreadAddress);
+    g_mem.write16(kMp7BootstrapThreadAddress + os::thread_off::STATE,
+                  os::OSThread::STATE_RUNNING);
+    g_mem.write32(kMp7BootstrapThreadAddress + os::thread_off::PRIORITY, 16);
+    g_mem.write32(kMp7BootstrapThreadAddress + os::thread_off::BASE_PRIORITY, 16);
+    cn_log(0, "[memory audit] Relocated bootstrap OSThread 0x%08X -> 0x%08X; "
+               "DOL text0 overlaps the original reservation.",
+           previous_bootstrap_thread, kMp7BootstrapThreadAddress);
 
     set_game_root(game_root.string());
     register_os_functions();
