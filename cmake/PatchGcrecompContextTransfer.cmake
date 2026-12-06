@@ -365,5 +365,155 @@ endif()
 
 set(MP7_CONTEXT_LOCAL_RESUME_SOURCE "${_mp7_local_context_source}")
 message(STATUS "MP7 local context continuation support installed in ${_mp7_local_context_source}.")
+
+# The restored PC values are LR continuations inside existing functions,
+# not function entries. Give those PCs explicit table entries that reconstruct
+# the original guest call chain while retaining the saved PPC stack/registers.
+file(GLOB _mp7_resume_sources "\${MP7_RECOMP_DIR}/recomp_*.cpp")
+set(_mp7_resume_main_source "")
+set(_mp7_resume_wait_source "")
+set(_mp7_resume_start_source "")
+foreach(_source IN LISTS _mp7_resume_sources)
+    file(READ "\${_source}" _source_text)
+    string(FIND "\${_source_text}" "void main(PPCContext* ctx, Memory* mem) {" _main_pos)
+    if(NOT _main_pos EQUAL -1)
+        set(_mp7_resume_main_source "\${_source}")
+        set(_mp7_resume_main_text "\${_source_text}")
+    endif()
+    string(FIND "\${_source_text}" "void __start(PPCContext* ctx, Memory* mem) {" _start_pos)
+    if(NOT _start_pos EQUAL -1)
+        set(_mp7_resume_start_source "\${_source}")
+        set(_mp7_resume_start_text "\${_source_text}")
+    endif()
+    string(FIND "\${_source_text}" "void fn_8000e8f4(PPCContext* ctx, Memory* mem) {" _wait_pos)
+    if(NOT _wait_pos EQUAL -1)
+        set(_mp7_resume_wait_source "\${_source}")
+        set(_mp7_resume_wait_text "\${_source_text}")
+    endif()
+endforeach()
+if(NOT _mp7_resume_main_source OR NOT _mp7_resume_start_source OR NOT _mp7_resume_wait_source)
+    message(FATAL_ERROR "Cannot install MP7 continuation trampolines: main, __start, or fn_8000e8f4 source was not found.")
+endif()
+if(NOT _mp7_resume_main_source STREQUAL _mp7_resume_start_source)
+    message(FATAL_ERROR "Expected main and __start to share a generated DOL translation unit.")
+endif()
+
+# Resume fn_8000e8f4 directly at its saved return PC after the OS context
+# restore. The marker is checked before the optional HLE shortcut/prologue.
+if(NOT _mp7_resume_wait_text MATCHES "MP7_CONTEXT_RESUME_E920_ENTRY")
+    set(_needle "void fn_8000e8f4(PPCContext* ctx, Memory* mem) {\n")
+    set(_replacement [=[
+void fn_8000e8f4(PPCContext* ctx, Memory* mem) {
+    if (ctx->pc == 0x8000E920u) {
+        ctx->pc = 0;
+        goto label_8000E920;
+    } // MP7_CONTEXT_RESUME_E920_ENTRY
+]=])
+    string(FIND "\${_mp7_resume_wait_text}" "\${_needle}" _pos)
+    if(_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot add E920 resume entry to fn_8000e8f4.")
+    endif()
+    string(REPLACE "\${_needle}" "\${_replacement}" _mp7_resume_wait_text "\${_mp7_resume_wait_text}")
+endif()
+if(NOT _mp7_resume_wait_text MATCHES "MP7_LOCAL_CONTEXT_RESUME_8000E920")
+    message(FATAL_ERROR "The E920 resume label is missing from fn_8000e8f4.")
+endif()
+file(WRITE "\${_mp7_resume_wait_source}" "\${_mp7_resume_wait_text}")
+
+# Resume main at the caller LR saved by fn_8000e8f4 (0x80005AB4). This skips
+# main's prologue because the original guest stack frame is already restored.
+if(NOT _mp7_resume_main_text MATCHES "MP7_CONTEXT_RESUME_05AB4_ENTRY")
+    set(_needle "void main(PPCContext* ctx, Memory* mem) {\n")
+    set(_replacement [=[
+void main(PPCContext* ctx, Memory* mem) {
+    if (ctx->pc == 0x80005AB4u) {
+        ctx->pc = 0;
+        goto label_80005AB4;
+    } // MP7_CONTEXT_RESUME_05AB4_ENTRY
+]=])
+    string(FIND "\${_mp7_resume_main_text}" "\${_needle}" _pos)
+    if(_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot add 05AB4 resume entry to main.")
+    endif()
+    string(REPLACE "\${_needle}" "\${_replacement}" _mp7_resume_main_text "\${_mp7_resume_main_text}")
+endif()
+set(_main_return_needle "    // 0x80005AB4: bl")
+string(FIND "\${_mp7_resume_main_text}" "\${_main_return_needle}" _main_return_pos)
+if(_main_return_pos EQUAL -1)
+    message(FATAL_ERROR "Cannot locate main continuation instruction 0x80005AB4.")
+endif()
+if(NOT _mp7_resume_main_text MATCHES "label_80005AB4: // MP7_CONTEXT_RESUME_05AB4_LABEL")
+    set(_main_return_replacement "label_80005AB4: // MP7_CONTEXT_RESUME_05AB4_LABEL\n    // 0x80005AB4: bl")
+    string(REPLACE "\${_main_return_needle}" "\${_main_return_replacement}"
+        _mp7_resume_main_text "\${_mp7_resume_main_text}")
+endif()
+
+# If main ever returns, its saved caller PC is 0x800032AC inside __start.
+if(NOT _mp7_resume_main_text MATCHES "MP7_CONTEXT_RESUME_032AC_ENTRY")
+    set(_needle "void __start(PPCContext* ctx, Memory* mem) {\n")
+    set(_replacement [=[
+void __start(PPCContext* ctx, Memory* mem) {
+    if (ctx->pc == 0x800032ACu) {
+        ctx->pc = 0;
+        goto label_800032AC;
+    } // MP7_CONTEXT_RESUME_032AC_ENTRY
+]=])
+    string(FIND "\${_mp7_resume_main_text}" "\${_needle}" _pos)
+    if(_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot add 032AC resume entry to __start.")
+    endif()
+    string(REPLACE "\${_needle}" "\${_replacement}" _mp7_resume_main_text "\${_mp7_resume_main_text}")
+endif()
+set(_start_return_needle "    // 0x800032AC: b")
+string(FIND "\${_mp7_resume_main_text}" "\${_start_return_needle}" _start_return_pos)
+if(_start_return_pos EQUAL -1)
+    message(FATAL_ERROR "Cannot locate __start continuation instruction 0x800032AC.")
+endif()
+if(NOT _mp7_resume_main_text MATCHES "label_800032AC: // MP7_CONTEXT_RESUME_032AC_LABEL")
+    set(_start_return_replacement "label_800032AC: // MP7_CONTEXT_RESUME_032AC_LABEL\n    // 0x800032AC: b")
+    string(REPLACE "\${_start_return_needle}" "\${_start_return_replacement}"
+        _mp7_resume_main_text "\${_mp7_resume_main_text}")
+endif()
+file(WRITE "\${_mp7_resume_main_source}" "\${_mp7_resume_main_text}")
+
+# Register the three continuation thunks. Each thunk runs the owning generated
+# function with its saved PC marker. The first two propagate that function's
+# restored caller LR to the next thunk; the final __start continuation returns
+# normally, allowing the guest root to finish.
+set(_mp7_resume_registry "\${MP7_RECOMP_DIR}/recomp_register.cpp")
+if(NOT EXISTS "\${_mp7_resume_registry}")
+    message(FATAL_ERROR "Cannot install MP7 continuation trampolines: recomp_register.cpp is missing.")
+endif()
+file(READ "\${_mp7_resume_registry}" _mp7_resume_registry_text)
+if(NOT _mp7_resume_registry_text MATCHES "MP7_CONTEXT_RESUME_TRAMPOLINES")
+    set(_registry_needle "    table.register_func(0x8000E8F4, mp7::fn_8000e8f4);")
+    set(_registry_replacement [=[
+    table.register_func(0x8000E8F4, mp7::fn_8000e8f4);
+    // MP7_CONTEXT_RESUME_TRAMPOLINES
+    table.register_func(0x8000E920, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x8000E920u;
+        mp7::fn_8000e8f4(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });
+    table.register_func(0x80005AB4, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x80005AB4u;
+        mp7::main(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });
+    table.register_func(0x800032AC, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x800032ACu;
+        mp7::__start(ctx, mem);
+    });]=])
+    string(FIND "\${_mp7_resume_registry_text}" "\${_registry_needle}" _registry_pos)
+    if(_registry_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install continuation trampoline registrations after fn_8000e8f4.")
+    endif()
+    string(REPLACE "\${_registry_needle}" "\${_registry_replacement}"
+        _mp7_resume_registry_text "\${_mp7_resume_registry_text}")
+    file(WRITE "\${_mp7_resume_registry}" "\${_mp7_resume_registry_text}")
+endif()
+
+message(STATUS "MP7 continuation trampolines installed for 0x8000E920, 0x80005AB4, and 0x800032AC.")
+
 set(MP7_CONTEXT_TRANSFER_SOURCE "${_mp7_context_guest_source}")
 message(STATUS "MP7 guest context-transfer support installed.")
