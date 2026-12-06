@@ -23,6 +23,7 @@ def instrument(
     function_name: str,
     log_cstr_reg: int | None = None,
     log_indirect: bool = False,
+    log_context_restore: bool = False,
 ) -> int:
     source = source_path.read_text(encoding="utf-8")
     marker = f"MP7_CALL_TRACE_BEGIN_{function_name}"
@@ -69,6 +70,43 @@ def instrument(
     pieces.append(body[cursor:])
     patched_body = "".join(pieces)
 
+    if log_context_restore:
+        if function_name != "func_8000B7A0":
+            raise RuntimeError("--log-context-restore is only supported for func_8000B7A0")
+        restore_lr_line = "    ctx->lr = ctx->r[5];"
+        if restore_lr_line not in patched_body:
+            raise RuntimeError("Could not find the saved-LR restore in func_8000B7A0")
+        restore_lr_probe = (
+            restore_lr_line + "\n" +
+            '    if (_mp7_context_trace) {\n'
+            '        std::fprintf(stderr, "[MP7 context restore] loaded context=%08X target_lr=%08X saved_cr=%08X saved_sp=%08X saved_r2=%08X saved_r13=%08X flag=%08X\\n",\n'
+            '                     _mp7_context_ptr, ctx->lr, mem->read32(_mp7_context_ptr + 4),\n'
+            '                     mem->read32(_mp7_context_ptr + 8), mem->read32(_mp7_context_ptr + 12),\n'
+            '                     mem->read32(_mp7_context_ptr + 20), ctx->r[4]);\n'
+            '        std::fflush(stderr);\n'
+            '    }'
+        )
+        patched_body = patched_body.replace(restore_lr_line, restore_lr_probe, 1)
+        branch_line = "    if (!ctx->get_cr_bit(2)) return; // bclr bf cr2"
+        if branch_line not in patched_body:
+            raise RuntimeError("Could not find the conditional bclr in func_8000B7A0")
+        branch_probe = (
+            "    if (!ctx->get_cr_bit(2)) {\n"
+            '        if (_mp7_context_trace) {\n'
+            '            std::fprintf(stderr, "[MP7 context restore] branch=taken target_lr=%08X restored_sp=%08X restored_r13=%08X cr=%08X r3=%08X r4=%08X\\n",\n'
+            '                         ctx->lr, ctx->r[1], ctx->r[13], ctx->cr, ctx->r[3], ctx->r[4]);\n'
+            '            std::fflush(stderr);\n'
+            '        }\n'
+            "        return; // bclr bf cr2\n"
+            "    }\n"
+            '    if (_mp7_context_trace) {\n'
+            '        std::fprintf(stderr, "[MP7 context restore] branch=not-taken target_lr=%08X restored_sp=%08X restored_r13=%08X cr=%08X r3=%08X r4=%08X\\n",\n'
+            '                     ctx->lr, ctx->r[1], ctx->r[13], ctx->cr, ctx->r[3], ctx->r[4]);\n'
+            '        std::fflush(stderr);\n'
+            "    }"
+        )
+        patched_body = patched_body.replace(branch_line, branch_probe, 1)
+
     # Indirect calls use a callback target loaded from guest memory. Trace the
     # exact target and whether control returns from it without changing PPC state.
     if log_indirect:
@@ -105,13 +143,26 @@ def instrument(
                 + patched_body[match.end():]
             )
 
-    entry_lines = [
-        f"    // {marker}",
-        f'    std::fprintf(stderr, "[MP7 parser trace] entered {function_name} '
-        'r1=%08X r3=%08X r4=%08X r5=%08X r6=%08X\\n", '
-        'ctx->r[1], ctx->r[3], ctx->r[4], ctx->r[5], ctx->r[6]);',
-        "    std::fflush(stderr);",
-    ]
+    if log_context_restore:
+        entry_lines = [
+            "    // MP7_CONTEXT_RESTORE_TRACE",
+            "    static std::atomic<unsigned> _mp7_context_trace_count{0};",
+            "    const bool _mp7_context_trace = _mp7_context_trace_count.fetch_add(1, std::memory_order_relaxed) < 128;",
+            "    const uint32_t _mp7_context_ptr = ctx->r[3];",
+            '    if (_mp7_context_trace) {',
+            '        std::fprintf(stderr, "[MP7 context restore] enter context=%08X caller_lr=%08X caller_sp=%08X flag=%08X caller_r13=%08X cr=%08X\\n",',
+            '                     _mp7_context_ptr, ctx->lr, ctx->r[1], ctx->r[4], ctx->r[13], ctx->cr);',
+            "        std::fflush(stderr);",
+            "    }",
+        ]
+    else:
+        entry_lines = [
+            f"    // {marker}",
+            f'    std::fprintf(stderr, "[MP7 parser trace] entered {function_name} '
+            'r1=%08X r3=%08X r4=%08X r5=%08X r6=%08X\\n", '
+            'ctx->r[1], ctx->r[3], ctx->r[4], ctx->r[5], ctx->r[6]);',
+            "    std::fflush(stderr);",
+        ]
     if log_cstr_reg is not None:
         entry_lines.extend([
             f'    std::fprintf(stderr, "[MP7 parser trace] arg{log_cstr_reg} bytes=");',
@@ -138,11 +189,16 @@ def instrument(
         )
         patched_body = patched_body[:match.start()] + log + patched_body[match.start():]
 
+    includes_to_add = []
     if "#include <cstdio>" not in source:
+        includes_to_add.append("#include <cstdio>")
+    if log_context_restore and "#include <atomic>" not in source:
+        includes_to_add.append("#include <atomic>")
+    if includes_to_add:
         include_match = re.search(r"(?m)^#include .+$", source)
         if not include_match:
-            raise RuntimeError("No include directive found for adding <cstdio>")
-        source = source[:include_match.start()] + "#include <cstdio>\n" + source[include_match.start():]
+            raise RuntimeError("No include directive found for adding trace headers")
+        source = source[:include_match.start()] + "\n".join(includes_to_add) + "\n" + source[include_match.start():]
         start = source.find(signature)
         end_match = re.search(r"\n}\s*\n\s*// ---- (?:fn|func)_", source[start + len(signature):])
         body_end = start + len(signature) + end_match.start() + 2
@@ -163,6 +219,11 @@ def main() -> None:
         action="store_true",
         help="trace generated CALL_INDIRECT targets and returns",
     )
+    parser.add_argument(
+        "--log-context-restore",
+        action="store_true",
+        help="trace the restored LR and conditional bclr in func_8000B7A0",
+    )
     args = parser.parse_args()
 
     if args.source is None and args.source_dir is None:
@@ -173,6 +234,7 @@ def main() -> None:
         args.function,
         args.log_cstr_reg,
         args.log_indirect,
+        args.log_context_restore,
     )
     print(f"Instrumented {count} direct calls in {args.function}: {source_path}")
     print(f"SOURCE_PATH={source_path}")
