@@ -45,6 +45,31 @@ uint32_t read_be32(const uint8_t* p) {
            (uint32_t(p[2]) << 8) | uint32_t(p[3]);
 }
 
+// GP7E01's GXDrawDone helper sleeps on this OS thread queue after issuing
+// BP 0x45. The GP FIFO bridge can parse that command before the guest has
+// reached OSSleepThread, so publishing the PE Finish event immediately can
+// run the handler too early: it sets the completion flag, wakes an empty
+// queue, and the guest then goes to sleep forever. Keep the hardware event
+// pending until the guest has actually linked a waiter into this queue.
+constexpr uint32_t kMp7DrawDoneWaitQueue = 0x802F35FC;
+
+bool mp7_draw_done_waiter_present(Memory* mem, uint32_t* queue_head = nullptr) {
+    if (queue_head) *queue_head = 0;
+    if (!mem || !mem->ram || kMp7DrawDoneWaitQueue < Memory::MAIN_RAM_BASE) {
+        return false;
+    }
+
+    const uint64_t offset =
+        uint64_t(kMp7DrawDoneWaitQueue) - Memory::MAIN_RAM_BASE;
+    if (offset + 4 > mem->ram_size) return false;
+
+    // Read the backing RAM directly: this helper is called from the memory
+    // polling hook, so Memory::read32() would recursively tick that hook.
+    const uint32_t head = read_be32(mem->ram + offset);
+    if (queue_head) *queue_head = head;
+    return head != 0;
+}
+
 void write_be16(uint8_t* p, uint16_t value) {
     p[0] = uint8_t(value >> 8);
     p[1] = uint8_t(value);
@@ -187,6 +212,16 @@ void mp7_pe_poll(PPCContext*, Memory* mem) {
         const uint32_t cause = pi_value(mem, kPiCause);
         const uint32_t mask = pi_value(mem, kPiMask);
         if (!interrupt_ready(interrupt_id, control, cause, mask)) continue;
+
+        if (interrupt_id == kOsIntrPeFinish) {
+            uint32_t queue_head = 0;
+            if (!mp7_draw_done_waiter_present(mem, &queue_head)) {
+                trace_event("[MP7 PE] defer Finish until GP7E01 waiter is queued "
+                            "queue=0x%08X head=0x%08X\\n",
+                            kMp7DrawDoneWaitQueue, queue_head);
+                continue;
+            }
+        }
 
         const uint32_t handler = g_interrupts.handlers[interrupt_id];
         if (!handler) {
