@@ -322,6 +322,43 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
         endif()
         list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_context_transfer>)
     endif()
+
+    # fn_8000e8f4 contains a local OSLoadContext continuation at 0x8000E920.
+    # Its source is patched by PatchGcrecompContextTransfer.cmake, so replace
+    # the stale prebuilt object unless an existing diagnostic target already
+    # recompiles this exact translation unit.
+    get_filename_component(_mp7_local_resume_source_name "${MP7_CONTEXT_LOCAL_RESUME_SOURCE}" NAME)
+    set(_mp7_local_resume_source_already_built OFF)
+    foreach(_mp7_existing_source IN ITEMS
+        "${MP7_STARTUP_TRACE_SOURCE}"
+        "${MP7_PARENT_TRACE_SOURCE}"
+        "${MP7_RESOURCE_TRACE_SOURCE}"
+        "${MP7_PARSER_TRACE_SOURCE}"
+        "${MP7_PATH_LOOKUP_TRACE_SOURCE}"
+        ${MP7_EXTRA_TRACE_SOURCES})
+        if(_mp7_existing_source)
+            get_filename_component(_mp7_existing_source_name "${_mp7_existing_source}" NAME)
+            if(_mp7_existing_source_name STREQUAL _mp7_local_resume_source_name)
+                set(_mp7_local_resume_source_already_built ON)
+            endif()
+        endif()
+    endforeach()
+    if(NOT _mp7_local_resume_source_already_built)
+        string(REPLACE "." "\\\\." _mp7_local_resume_object_regex "${_mp7_local_resume_source_name}.obj")
+        list(FILTER MP7_GAME_OBJECTS EXCLUDE REGEX "${_mp7_local_resume_object_regex}$")
+        add_library(mp7_local_context_resume OBJECT "${MP7_CONTEXT_LOCAL_RESUME_SOURCE}")
+        target_include_directories(mp7_local_context_resume PRIVATE
+            "${MP7_RECOMP_DIR}"
+            "${gcrecomp_SOURCE_DIR}/include")
+        set_property(TARGET mp7_local_context_resume PROPERTY CXX_SCAN_FOR_MODULES OFF)
+        if(MSVC)
+            target_compile_options(mp7_local_context_resume PRIVATE /W0 /bigobj)
+        else()
+            target_compile_options(mp7_local_context_resume PRIVATE
+                -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
+        endif()
+        list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_local_context_resume>)
+    endif()
 else()
     add_library(mp7_recompiled_game OBJECT ${MP7_SELECTED_GAME_SOURCES})
     target_include_directories(mp7_recompiled_game PRIVATE
