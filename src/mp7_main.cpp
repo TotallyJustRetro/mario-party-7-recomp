@@ -609,10 +609,10 @@ int main(int argc, char** argv) {
     // Keep the startup memory audit focused on the low-memory current-thread
     // pointer and the original main-thread TCB reservation. Diagnostic only.
 #ifdef _WIN32
-    _putenv_s("GCRECOMP_WATCH", "0x800000E4:4,0x80003800:0x318,0x803FF000:0x318");
+    _putenv_s("GCRECOMP_WATCH", "0x800000E4:4,0x80003800:0x318,0x803FF000:0x318,0x802F35F8:1");
     _putenv_s("GCRECOMP_WATCH_MAX", "512");
 #else
-    setenv("GCRECOMP_WATCH", "0x800000E4:4,0x80003800:0x318,0x803FF000:0x318", 1);
+    setenv("GCRECOMP_WATCH", "0x800000E4:4,0x80003800:0x318,0x803FF000:0x318,0x802F35F8:1", 1);
     setenv("GCRECOMP_WATCH_MAX", "512", 1);
 #endif
 
