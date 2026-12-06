@@ -26,6 +26,9 @@ on:
       - "cmake/PatchGcrecompContextTransfer.cmake"
       - "src/mp7_ai.cpp"
       - "src/mp7_ai.h"
+      - "cmake/PatchGcrecompPE.cmake"
+      - "src/mp7_pe.cpp"
+      - "src/mp7_pe.h"
       - "cmake/PatchMP7StartupTrace.cmake"
       - "tools/instrument_generated_function.py"
   workflow_dispatch:
