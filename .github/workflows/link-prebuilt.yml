@@ -90,69 +90,6 @@ jobs:
           }
           Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
-      - name: Inspect thread-wait caller at 0x80072530
-        shell: powershell
-        run: |
-          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
-          $files = Get-ChildItem -Path $generated -Recurse -File -Include "*.cpp", "*.h"
-          $result = Join-Path $env:GITHUB_WORKSPACE "thread-wait-caller-inspection.txt"
-          "Trace from SelectThread LR 0x800A5A78: caller LR 0x80072530" | Set-Content -LiteralPath $result -Encoding utf8
-
-          foreach ($name in @("__DVDInterruptHandler", "__DVDClearWaitingQueue", "__DVDCheckWaitingQueue", "fn_800ac4e4", "fn_800ac54c", "fn_800ab968", "fn_800ab324", "fn_800ab334", "fn_800a90d0", "fn_800a8a2c", "fn_800a8e54", "fn_800aadd4", "fn_800aade0", "fn_800ac350", "fn_800ac358", "fn_800ac260", "fn_800ac190", "fn_800a8a38", "fn_800a8bc8", "fn_800ad5f0", "fn_800ad63c", "fn_800ad910", "fn_800adac0", "fn_800ae2e4", "fn_800a8658", "fn_80072374", "fn_8007234c", "fn_800a5818", "fn_800a5c10", "fn_800a5cfc", "fn_800ab95c", "fn_800a9c34", "fn_800a9c3c", "fn_800acb9c", "fn_800ace10", "func_8003D9F4", "fn_80041c68", "fn_8000b820", "fn_80041e80", "fn_800a4c6c", "fn_800a2bb0", "fn_800a5390", "fn_80072d5c", "fn_80072564", "fn_80147084", "func_80147084", "fn_800a4254", "fn_80145b88", "fn_8000ba08", "fn_800593b0", "func_800ECC6C", "func_801476E0", "func_801477D4", "fn_800a94cc", "fn_801477a8", "func_801475DC", "fn_80147744", "fn_80147774", "func_80148578", "fn_8014a07c", "fn_8014af38", "fn_800b2140", "fn_8009e3a0", "fn_800b2004", "fn_800b1f10", "fn_800ac190", "fn_800ac22c", "fn_800abf04", "func_800F065C", "fn_800ecb00", "fn_800b1d10", "fn_8014ae2c", "fn_800ecc38", "fn_8014adc4", "func_80147514", "fn_800b2864", "fn_800b4378", "fn_800b2780", "func_800B292C")) {
-            "" | Add-Content -LiteralPath $result
-            "===== FUNCTION $name =====" | Add-Content -LiteralPath $result
-            $pattern = "^void $name\(PPCContext\* ctx, Memory\* mem\) \{"
-            $definition = $null
-            foreach ($file in $files) {
-              $definition = Select-String -LiteralPath $file.FullName -Pattern $pattern | Select-Object -First 1
-              if ($definition) { break }
-            }
-            if (-not $definition) {
-              "Definition not found." | Add-Content -LiteralPath $result
-              continue
-            }
-            "$($definition.Path):$($definition.LineNumber)" | Add-Content -LiteralPath $result
-            $source = Get-Content -LiteralPath $definition.Path
-            $start = $definition.LineNumber - 1
-            $limit = [Math]::Min($source.Length - 1, $start + 1700)
-            for ($i = $start; $i -le $limit; $i++) {
-              "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
-              if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func|OS)[A-Za-z0-9_]+ @') { break }
-            }
-          }
-
-          "" | Add-Content -LiteralPath $result
-          "===== CALL REFERENCES TO THESE FUNCTIONS =====" | Add-Content -LiteralPath $result
-          foreach ($needle in @("__DVDInterruptHandler(ctx, mem)", "__DVDClearWaitingQueue(ctx, mem)", "__DVDCheckWaitingQueue(ctx, mem)", "fn_800ac4e4(ctx, mem)", "fn_800ac54c(ctx, mem)", "fn_800ab968(ctx, mem)", "fn_800ab334(ctx, mem)", "fn_800aadd4(ctx, mem)", "fn_800aade0(ctx, mem)", "fn_800ac350(ctx, mem)", "fn_800ac358(ctx, mem)", "fn_800ac260(ctx, mem)", "fn_800ac190(ctx, mem)", "fn_800a8a38(ctx, mem)", "fn_800a8bc8(ctx, mem)", "fn_800ad5f0(ctx, mem)", "fn_800ad63c(ctx, mem)", "fn_800ad910(ctx, mem)", "fn_800adac0(ctx, mem)", "fn_800ae2e4(ctx, mem)", "fn_80072374(ctx, mem)", "fn_8007234c(ctx, mem)", "fn_800a5818(ctx, mem)", "fn_800a5c10(ctx, mem)", "fn_800a5cfc(ctx, mem)", "fn_800ab95c(ctx, mem)", "fn_800a9c34(ctx, mem)", "fn_800a9c3c(ctx, mem)", "fn_800acb9c(ctx, mem)", "fn_800ace10(ctx, mem)", "func_8003D9F4(ctx, mem)", "fn_80041c68(ctx, mem)", "fn_8000b820(ctx, mem)", "fn_80041e80(ctx, mem)", "fn_800a4c6c(ctx, mem)", "fn_800a2bb0(ctx, mem)", "fn_800a5390(ctx, mem)", "fn_80072d5c(ctx, mem)", "fn_80072564(ctx, mem)", "fn_800b2140(ctx, mem)", "fn_8009e3a0(ctx, mem)", "fn_800b2004(ctx, mem)", "fn_800b1f10(ctx, mem)", "fn_800ac190(ctx, mem)", "fn_800ac22c(ctx, mem)", "fn_800abf04(ctx, mem)", "fn_80147084(ctx, mem)", "func_80147084(ctx, mem)", "fn_800a4254(ctx, mem)", "fn_80145b88(ctx, mem)", "fn_8000ba08(ctx, mem)", "fn_800593b0(ctx, mem)")) {
-            "" | Add-Content -LiteralPath $result
-            "----- $needle -----" | Add-Content -LiteralPath $result
-            $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 8,8)
-            foreach ($hit in $hits | Select-Object -First 50) {
-              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
-              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
-              $hit.Line | Add-Content -LiteralPath $result
-              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
-              "---" | Add-Content -LiteralPath $result
-            }
-            if ($hits.Count -eq 0) { "No direct C++ call reference." | Add-Content -LiteralPath $result }
-          }
-
-          # Capture the complete main-startup caller that creates the worker, not just local call sites.
-          $mainFile = Join-Path $generated "recomp_0000.cpp"
-          $mainLines = Get-Content -LiteralPath $mainFile
-          $mainHit = Select-String -LiteralPath $mainFile -SimpleMatch "0x8000AE6C" | Select-Object -First 1
-          if ($mainHit) {
-            $start = $mainHit.LineNumber - 1
-            while ($start -gt 0 -and $mainLines[$start] -notmatch '^void (?:fn|func)_') { $start-- }
-            $end = $start + 1
-            while ($end -lt $mainLines.Length -and $mainLines[$end] -notmatch '^// ---- (?:fn|func)_') { $end++ }
-            "" | Add-Content -LiteralPath $result
-            "===== COMPLETE MAIN STARTUP CALLER =====" | Add-Content -LiteralPath $result
-            for ($i = $start; $i -lt $end; $i++) { "$($i + 1): $($mainLines[$i])" | Add-Content -LiteralPath $result }
-          }
-
-          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
-
       - name: Inspect observed main-thread return sites
         shell: powershell
         run: |
@@ -221,6 +158,69 @@ jobs:
           path: main-thread-return-site-inspection.txt
           if-no-files-found: error
           retention-days: 7
+
+      - name: Inspect thread-wait caller at 0x80072530
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = Get-ChildItem -Path $generated -Recurse -File -Include "*.cpp", "*.h"
+          $result = Join-Path $env:GITHUB_WORKSPACE "thread-wait-caller-inspection.txt"
+          "Trace from SelectThread LR 0x800A5A78: caller LR 0x80072530" | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($name in @("__DVDInterruptHandler", "__DVDClearWaitingQueue", "__DVDCheckWaitingQueue", "fn_800ac4e4", "fn_800ac54c", "fn_800ab968", "fn_800ab324", "fn_800ab334", "fn_800a90d0", "fn_800a8a2c", "fn_800a8e54", "fn_800aadd4", "fn_800aade0", "fn_800ac350", "fn_800ac358", "fn_800ac260", "fn_800ac190", "fn_800a8a38", "fn_800a8bc8", "fn_800ad5f0", "fn_800ad63c", "fn_800ad910", "fn_800adac0", "fn_800ae2e4", "fn_800a8658", "fn_80072374", "fn_8007234c", "fn_800a5818", "fn_800a5c10", "fn_800a5cfc", "fn_800ab95c", "fn_800a9c34", "fn_800a9c3c", "fn_800acb9c", "fn_800ace10", "func_8003D9F4", "fn_80041c68", "fn_8000b820", "fn_80041e80", "fn_800a4c6c", "fn_800a2bb0", "fn_800a5390", "fn_80072d5c", "fn_80072564", "fn_80147084", "func_80147084", "fn_800a4254", "fn_80145b88", "fn_8000ba08", "fn_800593b0", "func_800ECC6C", "func_801476E0", "func_801477D4", "fn_800a94cc", "fn_801477a8", "func_801475DC", "fn_80147744", "fn_80147774", "func_80148578", "fn_8014a07c", "fn_8014af38", "fn_800b2140", "fn_8009e3a0", "fn_800b2004", "fn_800b1f10", "fn_800ac190", "fn_800ac22c", "fn_800abf04", "func_800F065C", "fn_800ecb00", "fn_800b1d10", "fn_8014ae2c", "fn_800ecc38", "fn_8014adc4", "func_80147514", "fn_800b2864", "fn_800b4378", "fn_800b2780", "func_800B292C")) {
+            "" | Add-Content -LiteralPath $result
+            "===== FUNCTION $name =====" | Add-Content -LiteralPath $result
+            $pattern = "^void $name\(PPCContext\* ctx, Memory\* mem\) \{"
+            $definition = $null
+            foreach ($file in $files) {
+              $definition = Select-String -LiteralPath $file.FullName -Pattern $pattern | Select-Object -First 1
+              if ($definition) { break }
+            }
+            if (-not $definition) {
+              "Definition not found." | Add-Content -LiteralPath $result
+              continue
+            }
+            "$($definition.Path):$($definition.LineNumber)" | Add-Content -LiteralPath $result
+            $source = Get-Content -LiteralPath $definition.Path
+            $start = $definition.LineNumber - 1
+            $limit = [Math]::Min($source.Length - 1, $start + 1700)
+            for ($i = $start; $i -le $limit; $i++) {
+              "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func|OS)[A-Za-z0-9_]+ @') { break }
+            }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== CALL REFERENCES TO THESE FUNCTIONS =====" | Add-Content -LiteralPath $result
+          foreach ($needle in @("__DVDInterruptHandler(ctx, mem)", "__DVDClearWaitingQueue(ctx, mem)", "__DVDCheckWaitingQueue(ctx, mem)", "fn_800ac4e4(ctx, mem)", "fn_800ac54c(ctx, mem)", "fn_800ab968(ctx, mem)", "fn_800ab334(ctx, mem)", "fn_800aadd4(ctx, mem)", "fn_800aade0(ctx, mem)", "fn_800ac350(ctx, mem)", "fn_800ac358(ctx, mem)", "fn_800ac260(ctx, mem)", "fn_800ac190(ctx, mem)", "fn_800a8a38(ctx, mem)", "fn_800a8bc8(ctx, mem)", "fn_800ad5f0(ctx, mem)", "fn_800ad63c(ctx, mem)", "fn_800ad910(ctx, mem)", "fn_800adac0(ctx, mem)", "fn_800ae2e4(ctx, mem)", "fn_80072374(ctx, mem)", "fn_8007234c(ctx, mem)", "fn_800a5818(ctx, mem)", "fn_800a5c10(ctx, mem)", "fn_800a5cfc(ctx, mem)", "fn_800ab95c(ctx, mem)", "fn_800a9c34(ctx, mem)", "fn_800a9c3c(ctx, mem)", "fn_800acb9c(ctx, mem)", "fn_800ace10(ctx, mem)", "func_8003D9F4(ctx, mem)", "fn_80041c68(ctx, mem)", "fn_8000b820(ctx, mem)", "fn_80041e80(ctx, mem)", "fn_800a4c6c(ctx, mem)", "fn_800a2bb0(ctx, mem)", "fn_800a5390(ctx, mem)", "fn_80072d5c(ctx, mem)", "fn_80072564(ctx, mem)", "fn_800b2140(ctx, mem)", "fn_8009e3a0(ctx, mem)", "fn_800b2004(ctx, mem)", "fn_800b1f10(ctx, mem)", "fn_800ac190(ctx, mem)", "fn_800ac22c(ctx, mem)", "fn_800abf04(ctx, mem)", "fn_80147084(ctx, mem)", "func_80147084(ctx, mem)", "fn_800a4254(ctx, mem)", "fn_80145b88(ctx, mem)", "fn_8000ba08(ctx, mem)", "fn_800593b0(ctx, mem)")) {
+            "" | Add-Content -LiteralPath $result
+            "----- $needle -----" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 8,8)
+            foreach ($hit in $hits | Select-Object -First 50) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($hits.Count -eq 0) { "No direct C++ call reference." | Add-Content -LiteralPath $result }
+          }
+
+          # Capture the complete main-startup caller that creates the worker, not just local call sites.
+          $mainFile = Join-Path $generated "recomp_0000.cpp"
+          $mainLines = Get-Content -LiteralPath $mainFile
+          $mainHit = Select-String -LiteralPath $mainFile -SimpleMatch "0x8000AE6C" | Select-Object -First 1
+          if ($mainHit) {
+            $start = $mainHit.LineNumber - 1
+            while ($start -gt 0 -and $mainLines[$start] -notmatch '^void (?:fn|func)_') { $start-- }
+            $end = $start + 1
+            while ($end -lt $mainLines.Length -and $mainLines[$end] -notmatch '^// ---- (?:fn|func)_') { $end++ }
+            "" | Add-Content -LiteralPath $result
+            "===== COMPLETE MAIN STARTUP CALLER =====" | Add-Content -LiteralPath $result
+            for ($i = $start; $i -lt $end; $i++) { "$($i + 1): $($mainLines[$i])" | Add-Content -LiteralPath $result }
+          }
+
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Upload thread-wait caller inspection
         uses: actions/upload-artifact@v4
