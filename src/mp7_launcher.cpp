@@ -27,6 +27,12 @@
 #include <filesystem>
 #include <string>
 #include <mutex>
+#include <array>
+#include <fstream>
+#include <sstream>
+#include <vector>
+#include <algorithm>
+#include <cctype>
 #include <thread>
 #include <exception>
 
@@ -560,6 +566,274 @@ static void draw_dot(SDL_Renderer* rend, int cx, int cy, int r, Col c) {
                 SDL_RenderDrawPoint(rend, cx+x, cy+y);
 }
 
+// ── Input configuration and launcher controller discovery ─────────────────────
+
+static constexpr int kInputControlCount = 20;
+static const char* const kInputControlNames[kInputControlCount] = {
+    "a", "b", "x", "y", "start", "z", "l", "r",
+    "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+    "stick_up", "stick_down", "stick_left", "stick_right",
+    "cstick_up", "cstick_down", "cstick_left", "cstick_right"
+};
+static const char* const kInputControlLabels[kInputControlCount] = {
+    "A BUTTON", "B BUTTON", "X BUTTON", "Y BUTTON",
+    "START", "Z", "L TRIGGER", "R TRIGGER",
+    "D-PAD UP", "D-PAD DOWN", "D-PAD LEFT", "D-PAD RIGHT",
+    "STICK UP", "STICK DOWN", "STICK LEFT", "STICK RIGHT",
+    "C-STICK UP", "C-STICK DOWN", "C-STICK LEFT", "C-STICK RIGHT"
+};
+
+struct LauncherInputBindings {
+    std::array<std::string, kInputControlCount> keyboard;
+    std::array<std::string, kInputControlCount> gamepad;
+};
+
+static LauncherInputBindings default_launcher_input_bindings() {
+    LauncherInputBindings b;
+    b.keyboard = {{
+        "Return|Z", "X|Backspace", "C", "V", "Space", "W", "Q", "E",
+        "Up", "Down", "Left", "Right",
+        "Up", "Down", "Left", "Right",
+        "Up", "Down", "Left", "Right"
+    }};
+    b.gamepad = {{
+        "A", "X", "B", "Y", "Start", "RB", "LT|LB", "RT",
+        "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right",
+        "Left Stick Up", "Left Stick Down", "Left Stick Left", "Left Stick Right",
+        "Right Stick Up", "Right Stick Down", "Right Stick Left", "Right Stick Right"
+    }};
+    return b;
+}
+
+static std::string input_trim(std::string s) {
+    const size_t first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    const size_t last = s.find_last_not_of(" \t\r\n");
+    return s.substr(first, last - first + 1);
+}
+
+static std::string input_parse_toml_value(std::string value) {
+    value = input_trim(value);
+    if (value.empty()) return {};
+    if (value.front() == '"') {
+        const size_t end = value.find_last_of('"');
+        if (end == 0 || end == std::string::npos) return {};
+        return value.substr(1, end - 1);
+    }
+    if (value.front() == '[') {
+        std::string joined;
+        size_t pos = 0;
+        while ((pos = value.find('"', pos)) != std::string::npos) {
+            const size_t end = value.find('"', pos + 1);
+            if (end == std::string::npos) break;
+            if (!joined.empty()) joined += '|';
+            joined += value.substr(pos + 1, end - pos - 1);
+            pos = end + 1;
+        }
+        return joined;
+    }
+    return {};
+}
+
+static void load_launcher_input_bindings(LauncherInputBindings& out) {
+    out = default_launcher_input_bindings();
+    char root[4096] = {};
+    if (!launcher_get_game_data_root(root, static_cast<int>(sizeof(root)))) return;
+    const std::filesystem::path path = std::filesystem::path(root) / "input.toml";
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return;
+
+    enum class Table { None, Keyboard, Gamepad };
+    Table table = Table::None;
+    std::string line;
+    while (std::getline(file, line)) {
+        line = input_trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        if (line.front() == '[' && line.back() == ']') {
+            const std::string name = input_trim(line.substr(1, line.size() - 2));
+            table = name == "keyboard" ? Table::Keyboard :
+                    name == "gamepad" ? Table::Gamepad : Table::None;
+            continue;
+        }
+        const size_t equals = line.find('=');
+        if (equals == std::string::npos || table == Table::None) continue;
+        const std::string key = input_trim(line.substr(0, equals));
+        const std::string value = input_parse_toml_value(line.substr(equals + 1));
+        for (int i = 0; i < kInputControlCount; ++i) {
+            if (key != kInputControlNames[i]) continue;
+            if (table == Table::Keyboard) out.keyboard[i] = value;
+            else out.gamepad[i] = value;
+            break;
+        }
+    }
+}
+
+static bool save_launcher_input_bindings(const LauncherInputBindings& b, std::string& error) {
+    char root[4096] = {};
+    if (!launcher_get_game_data_root(root, static_cast<int>(sizeof(root)))) {
+        error = "The game-data folder is invalid.";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(root, ec);
+    if (ec) {
+        error = "Cannot create the game-data folder: " + ec.message();
+        return false;
+    }
+
+    const std::filesystem::path target = std::filesystem::path(root) / "input.toml";
+    const std::filesystem::path temporary = target.string() + ".tmp";
+    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+    if (!file) {
+        error = "Cannot write input.toml in the game-data folder.";
+        return false;
+    }
+
+    file << "# Cruise Navigator controller and keyboard bindings\n\n[ keyboard ]\n";
+    for (int i = 0; i < kInputControlCount; ++i)
+        file << kInputControlNames[i] << " = \"" << b.keyboard[i] << "\"\n";
+    file << "\n[ gamepad ]\n";
+    for (int i = 0; i < kInputControlCount; ++i)
+        file << kInputControlNames[i] << " = \"" << b.gamepad[i] << "\"\n";
+    file.close();
+    if (!file) {
+        error = "Writing input.toml failed.";
+        std::filesystem::remove(temporary, ec);
+        return false;
+    }
+
+#ifdef _WIN32
+    if (!MoveFileExA(temporary.string().c_str(), target.string().c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        error = "Could not replace input.toml (Windows error " + std::to_string(GetLastError()) + ").";
+        std::filesystem::remove(temporary, ec);
+        return false;
+    }
+#else
+    std::filesystem::rename(temporary, target, ec);
+    if (ec) {
+        error = "Could not replace input.toml: " + ec.message();
+        std::filesystem::remove(temporary, ec);
+        return false;
+    }
+#endif
+    return true;
+}
+
+struct LauncherController {
+    SDL_GameController* handle = nullptr;
+    SDL_JoystickID instance = -1;
+    std::string name;
+};
+static std::vector<LauncherController> s_launcher_controllers;
+static int s_unmapped_joystick_count = 0;
+
+static void close_launcher_controllers() {
+    for (LauncherController& c : s_launcher_controllers)
+        if (c.handle) SDL_GameControllerClose(c.handle);
+    s_launcher_controllers.clear();
+}
+
+static bool open_launcher_controller(int device_index) {
+    if (device_index < 0 || device_index >= SDL_NumJoysticks()) return false;
+    if (!SDL_IsGameController(device_index)) return false;
+    SDL_GameController* handle = SDL_GameControllerOpen(device_index);
+    if (!handle) return false;
+    SDL_Joystick* joystick = SDL_GameControllerGetJoystick(handle);
+    if (!joystick) {
+        SDL_GameControllerClose(handle);
+        return false;
+    }
+    const SDL_JoystickID instance = SDL_JoystickInstanceID(joystick);
+    for (const LauncherController& existing : s_launcher_controllers) {
+        if (existing.instance == instance) {
+            SDL_GameControllerClose(handle);
+            return true;
+        }
+    }
+    const char* name = SDL_GameControllerName(handle);
+    s_launcher_controllers.push_back({handle, instance, name && *name ? name : "Game Controller"});
+    cn_log(0, "Controller detected: %s", s_launcher_controllers.back().name.c_str());
+    return true;
+}
+
+static void refresh_launcher_controllers() {
+    close_launcher_controllers();
+    s_unmapped_joystick_count = 0;
+    const int count = SDL_NumJoysticks();
+    for (int i = 0; i < count; ++i) {
+        if (!SDL_IsGameController(i)) {
+            ++s_unmapped_joystick_count;
+            continue;
+        }
+        open_launcher_controller(i);
+    }
+    if (count == 0) cn_log(0, "No controller detected by the launcher.");
+    else cn_log(0, "Controller scan complete: %d supported, %d without an SDL gamepad mapping.",
+                static_cast<int>(s_launcher_controllers.size()), s_unmapped_joystick_count);
+}
+
+static void remove_launcher_controller(SDL_JoystickID instance) {
+    for (size_t i = 0; i < s_launcher_controllers.size(); ++i) {
+        if (s_launcher_controllers[i].instance != instance) continue;
+        cn_log(1, "Controller disconnected: %s", s_launcher_controllers[i].name.c_str());
+        SDL_GameControllerClose(s_launcher_controllers[i].handle);
+        s_launcher_controllers.erase(s_launcher_controllers.begin() + static_cast<std::ptrdiff_t>(i));
+        return;
+    }
+}
+
+static const char* launcher_gamepad_button_name(Uint8 button) {
+    switch (button) {
+        case SDL_CONTROLLER_BUTTON_A: return "A";
+        case SDL_CONTROLLER_BUTTON_B: return "B";
+        case SDL_CONTROLLER_BUTTON_X: return "X";
+        case SDL_CONTROLLER_BUTTON_Y: return "Y";
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return "LB";
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return "RB";
+        case SDL_CONTROLLER_BUTTON_START: return "Start";
+        case SDL_CONTROLLER_BUTTON_BACK: return "Back";
+        case SDL_CONTROLLER_BUTTON_LEFTSTICK: return "L3";
+        case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return "R3";
+        case SDL_CONTROLLER_BUTTON_DPAD_UP: return "D-pad Up";
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return "D-pad Down";
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return "D-pad Left";
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return "D-pad Right";
+        default: return nullptr;
+    }
+}
+
+static const char* launcher_gamepad_axis_name(Uint8 axis, Sint16 value) {
+    constexpr Sint16 threshold = 18000;
+    if (axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT && value > threshold) return "LT";
+    if (axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT && value > threshold) return "RT";
+    if (std::abs(static_cast<int>(value)) < threshold) return nullptr;
+    switch (axis) {
+        case SDL_CONTROLLER_AXIS_LEFTX: return value < 0 ? "Left Stick Left" : "Left Stick Right";
+        case SDL_CONTROLLER_AXIS_LEFTY: return value < 0 ? "Left Stick Up" : "Left Stick Down";
+        case SDL_CONTROLLER_AXIS_RIGHTX: return value < 0 ? "Right Stick Left" : "Right Stick Right";
+        case SDL_CONTROLLER_AXIS_RIGHTY: return value < 0 ? "Right Stick Up" : "Right Stick Down";
+        default: return nullptr;
+    }
+}
+
+static Btn launcher_input_rebind_button(int control) {
+    const int column = control / 10;
+    const int row = control % 10;
+    const int x = column == 0 ? 16 : 412;
+    const int y = 170 + row * 31;
+    return {x + 282, y + 1, 96, 27, false, false};
+}
+
+static std::string launcher_input_display_value(const std::string& value) {
+    if (value.empty()) return "UNBOUND";
+    if (value.size() <= 19) return value;
+    return value.substr(0, 16) + "...";
+}
+
+// ── End input configuration helpers ───────────────────────────────────────────
+
+
 // Preparation runs against the already-open launcher window; no second SDL window is created.
 static bool prepare_disc_in_launcher(const char* disc_image,
                                      const char* game_root,
@@ -583,7 +857,7 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
 #ifdef _WIN32
     SDL_SetMainReady();
 #endif
-    if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) < 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return false;
     }
 
@@ -603,14 +877,33 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
     if (!rend) { SDL_DestroyWindow(win); SDL_QuitSubSystem(SDL_INIT_VIDEO); return false; }
     SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
     font_init(rend);
+    SDL_GameControllerEventState(SDL_ENABLE);
+    refresh_launcher_controllers();
 
     // Button layout
     const int BTN_W = 160, BTN_H = 34;
-    const int LY = 260;
+    const int LY = 286;
     Btn browse_btn = {W - 180, 112, BTN_W, BTN_H, false, false};
     Btn launch_btn = {W - 180, 153, BTN_W, BTN_H, false, false};
     Btn game_folder_btn = {W - 180, 201, BTN_W, BTN_H, false, false};
     Btn log_folder_btn = {W - 180, LY + 3, BTN_W, 28, false, false};
+    Btn controls_btn = {W - 180, 238, BTN_W, BTN_H, false, false};
+
+    Btn gamepad_tab_btn = {20, 94, 126, 28, false, false};
+    Btn keyboard_tab_btn = {154, 94, 126, 28, false, false};
+    Btn scan_controllers_btn = {W - 180, 94, BTN_W, 28, false, false};
+    Btn back_controls_btn = {20, H - 46, 116, 28, false, false};
+    Btn reset_controls_btn = {W - 180, H - 46, BTN_W, 28, false, false};
+    bool show_controls = false;
+    bool gamepad_tab = true;
+    bool capture_active = false;
+    bool capture_is_gamepad = true;
+    int capture_control = -1;
+    LauncherInputBindings input_bindings = default_launcher_input_bindings();
+    std::string input_status = "Changes are saved to input.toml and apply next launch.";
+    std::array<Btn, kInputControlCount> input_rebind_buttons{};
+    for (int i = 0; i < kInputControlCount; ++i)
+        input_rebind_buttons[i] = launcher_input_rebind_button(i);
 
     bool running = true, result = false;
     float anim = 0.0f;
@@ -683,11 +976,132 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         launch_btn.hovered = iso_ok && btn_hit(launch_btn, mx, my);
         game_folder_btn.hovered = btn_hit(game_folder_btn, mx, my);
         log_folder_btn.hovered = btn_hit(log_folder_btn, mx, my);
+        controls_btn.hovered = btn_hit(controls_btn, mx, my);
+        gamepad_tab_btn.hovered = btn_hit(gamepad_tab_btn, mx, my);
+        keyboard_tab_btn.hovered = btn_hit(keyboard_tab_btn, mx, my);
+        scan_controllers_btn.hovered = btn_hit(scan_controllers_btn, mx, my);
+        back_controls_btn.hovered = btn_hit(back_controls_btn, mx, my);
+        reset_controls_btn.hovered = btn_hit(reset_controls_btn, mx, my);
+        for (int i = 0; i < kInputControlCount; ++i)
+            input_rebind_buttons[i].hovered = btn_hit(input_rebind_buttons[i], mx, my);
 
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT) {
+                running = false;
+                continue;
+            }
+            if (e.type == SDL_CONTROLLERDEVICEADDED) {
+                open_launcher_controller(e.cdevice.which);
+            } else if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
+                remove_launcher_controller(e.cdevice.which);
+            }
+
+            if (show_controls) {
+                if (capture_active) {
+                    if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+                        capture_active = false;
+                        capture_control = -1;
+                        input_status = "Binding capture cancelled.";
+                        continue;
+                    }
+                    if (capture_is_gamepad && e.type == SDL_CONTROLLERBUTTONDOWN) {
+                        const char* name = launcher_gamepad_button_name(e.cbutton.button);
+                        if (name && capture_control >= 0) {
+                            const std::string previous = input_bindings.gamepad[capture_control];
+                            input_bindings.gamepad[capture_control] = name;
+                            std::string error;
+                            if (save_launcher_input_bindings(input_bindings, error)) {
+                                input_status = std::string(kInputControlLabels[capture_control]) + " bound to " + name + ".";
+                            } else {
+                                input_bindings.gamepad[capture_control] = previous;
+                                input_status = "Save failed: " + error;
+                            }
+                            capture_active = false;
+                            capture_control = -1;
+                        }
+                        continue;
+                    }
+                    if (capture_is_gamepad && e.type == SDL_CONTROLLERAXISMOTION) {
+                        const char* name = launcher_gamepad_axis_name(e.caxis.axis, e.caxis.value);
+                        if (name && capture_control >= 0) {
+                            const std::string previous = input_bindings.gamepad[capture_control];
+                            input_bindings.gamepad[capture_control] = name;
+                            std::string error;
+                            if (save_launcher_input_bindings(input_bindings, error)) {
+                                input_status = std::string(kInputControlLabels[capture_control]) + " bound to " + name + ".";
+                            } else {
+                                input_bindings.gamepad[capture_control] = previous;
+                                input_status = "Save failed: " + error;
+                            }
+                            capture_active = false;
+                            capture_control = -1;
+                        }
+                        continue;
+                    }
+                    if (!capture_is_gamepad && e.type == SDL_KEYDOWN && !e.key.repeat) {
+                        const SDL_Scancode scancode = e.key.keysym.scancode;
+                        if (scancode != SDL_SCANCODE_UNKNOWN &&
+                            scancode != SDL_SCANCODE_F1 && scancode != SDL_SCANCODE_F10 &&
+                            capture_control >= 0) {
+                            const char* name = SDL_GetScancodeName(scancode);
+                            if (name && *name) {
+                                const std::string previous = input_bindings.keyboard[capture_control];
+                                input_bindings.keyboard[capture_control] = name;
+                                std::string error;
+                                if (save_launcher_input_bindings(input_bindings, error)) {
+                                    input_status = std::string(kInputControlLabels[capture_control]) + " bound to " + name + ".";
+                                } else {
+                                    input_bindings.keyboard[capture_control] = previous;
+                                    input_status = "Save failed: " + error;
+                                }
+                                capture_active = false;
+                                capture_control = -1;
+                            }
+                        }
+                        continue;
+                    }
+                } else {
+                    if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+                        show_controls = false;
+                        continue;
+                    }
+                    if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+                        if (btn_hit(back_controls_btn, e.button.x, e.button.y)) {
+                            show_controls = false;
+                        } else if (btn_hit(gamepad_tab_btn, e.button.x, e.button.y)) {
+                            gamepad_tab = true;
+                            input_status = "Select a control and press a controller button or move a stick.";
+                        } else if (btn_hit(keyboard_tab_btn, e.button.x, e.button.y)) {
+                            gamepad_tab = false;
+                            input_status = "Select a control and press the keyboard key to assign.";
+                        } else if (btn_hit(scan_controllers_btn, e.button.x, e.button.y)) {
+                            refresh_launcher_controllers();
+                        } else if (btn_hit(reset_controls_btn, e.button.x, e.button.y)) {
+                            input_bindings = default_launcher_input_bindings();
+                            std::string error;
+                            if (save_launcher_input_bindings(input_bindings, error))
+                                input_status = "Default keyboard and controller bindings restored.";
+                            else
+                                input_status = "Save failed: " + error;
+                        } else {
+                            for (int i = 0; i < kInputControlCount; ++i) {
+                                if (!btn_hit(input_rebind_buttons[i], e.button.x, e.button.y)) continue;
+                                capture_active = true;
+                                capture_is_gamepad = gamepad_tab;
+                                capture_control = i;
+                                input_status = std::string("Waiting for ") +
+                                    (gamepad_tab ? "a controller input for " : "a keyboard key for ") +
+                                    kInputControlLabels[i] + "...";
+                                break;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
             switch (e.type) {
-            case SDL_QUIT: running = false; break;
             case SDL_KEYDOWN:
                 if (e.key.keysym.sym == SDLK_ESCAPE) { running = false; }
                 else if (e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER) {
@@ -695,6 +1109,10 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
                 }
                 else if (e.key.keysym.sym == SDLK_b || e.key.keysym.sym == SDLK_o)
                     goto do_browse;
+                else if (e.key.keysym.sym == SDLK_c) {
+                    load_launcher_input_bindings(input_bindings);
+                    show_controls = true;
+                }
                 break;
             case SDL_MOUSEBUTTONDOWN:
                 if (e.button.button == SDL_BUTTON_LEFT) {
@@ -719,6 +1137,13 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
 #else
                         cn_log(1, "Game data folder selection is currently supported on Windows builds.");
 #endif
+                    } else if (btn_hit(controls_btn, e.button.x, e.button.y)) {
+                        load_launcher_input_bindings(input_bindings);
+                        input_bindings_loaded = true;
+                        refresh_launcher_controllers();
+                        gamepad_tab = true;
+                        show_controls = true;
+                        input_status = "Select a control and press a controller button or move a stick.";
                     } else if (btn_hit(log_folder_btn, e.button.x, e.button.y)) {
 #ifdef _WIN32
                         char selected_folder[MAX_PATH] = {};
@@ -742,6 +1167,79 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
                 }
                 break;
             }
+        }
+
+        if (show_controls) {
+            draw_bg(rend, W, H, anim);
+            fill_rect(rend, 0, 0, W, 5, C_GOLD);
+            SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(rend, C_PANEL.r, C_PANEL.g, C_PANEL.b, 225);
+            SDL_Rect header = {0, 5, W, 70};
+            SDL_RenderFillRect(rend, &header);
+            SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
+            draw_str(rend, 24, 18, "INPUT CONFIGURATION", C_GOLD, 3);
+            draw_str(rend, 24, 50, "Controller and keyboard bindings for Mario Party 7", C_DIM, 1);
+
+            SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(rend, 8, 18, 34, 220);
+            SDL_Rect panel = {12, 82, W - 24, H - 140};
+            SDL_RenderFillRect(rend, &panel);
+            SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
+            draw_rect(rend, 12, 82, W - 24, H - 140, C_BORDER);
+
+            draw_btn(rend, gamepad_tab_btn, "GAMEPAD", gamepad_tab ? C_TEAL : C_PANEL,
+                     gamepad_tab ? C_DARK : C_WHITE, 1);
+            draw_btn(rend, keyboard_tab_btn, "KEYBOARD", !gamepad_tab ? C_TEAL : C_PANEL,
+                     !gamepad_tab ? C_DARK : C_WHITE, 1);
+            draw_btn(rend, scan_controllers_btn, "SCAN CONTROLLERS", C_PANEL, C_WHITE, 1);
+
+            char device_line[180] = {};
+            if (!s_launcher_controllers.empty()) {
+                std::snprintf(device_line, sizeof(device_line), "CONNECTED: %s",
+                              s_launcher_controllers.front().name.c_str());
+                if (s_launcher_controllers.size() > 1) {
+                    char extra[48] = {};
+                    std::snprintf(extra, sizeof(extra), "  (+%d more)", int(s_launcher_controllers.size()) - 1);
+                    std::strncat(device_line, extra, sizeof(device_line) - std::strlen(device_line) - 1);
+                }
+            } else if (s_unmapped_joystick_count > 0) {
+                std::snprintf(device_line, sizeof(device_line),
+                              "FOUND %d JOYSTICK(S), BUT SDL2 HAS NO GAMEPAD MAPPING FOR THEM",
+                              s_unmapped_joystick_count);
+            } else {
+                std::snprintf(device_line, sizeof(device_line), "NO SUPPORTED CONTROLLER DETECTED - CONNECT ONE AND SCAN");
+            }
+            draw_str(rend, 22, 130, device_line, s_launcher_controllers.empty() ? C_WARN : C_GREEN, 1);
+
+            draw_str(rend, 24, 151, "GAMECUBE CONTROL", C_TEAL, 1);
+            draw_str(rend, 174, 151, "CURRENT BINDING", C_TEAL, 1);
+            draw_str(rend, 306, 151, "ACTION", C_TEAL, 1);
+            draw_str(rend, 420, 151, "GAMECUBE CONTROL", C_TEAL, 1);
+            draw_str(rend, 570, 151, "CURRENT BINDING", C_TEAL, 1);
+            draw_str(rend, 702, 151, "ACTION", C_TEAL, 1);
+
+            for (int i = 0; i < kInputControlCount; ++i) {
+                const Btn& button = input_rebind_buttons[i];
+                const int column_x = (i / 10 == 0) ? 16 : 412;
+                const int row_y = 170 + (i % 10) * 31;
+                fill_rect(rend, column_x, row_y, 382, 29,
+                          capture_active && capture_control == i ? Col{75, 62, 24, 245} : Col{12, 27, 48, 220});
+                draw_rect(rend, column_x, row_y, 382, 29, C_BORDER);
+                draw_str(rend, column_x + 8, row_y + 10, kInputControlLabels[i], C_WHITE, 1);
+                const std::string& binding = gamepad_tab ? input_bindings.gamepad[i] : input_bindings.keyboard[i];
+                const std::string shown = launcher_input_display_value(binding);
+                draw_str(rend, column_x + 126, row_y + 10, shown.c_str(), binding.empty() ? C_WARN : C_DIM, 1);
+                draw_btn(rend, button, capture_active && capture_control == i ? "WAITING" : "REMAP",
+                         capture_active && capture_control == i ? C_WARN : C_PANEL,
+                         capture_active && capture_control == i ? C_DARK : C_WHITE, 1);
+            }
+
+            draw_str(rend, 22, 492, input_status.c_str(), capture_active ? C_WARN : C_GOLD, 1);
+            draw_str(rend, 22, 505, "Changes are saved to MP7/input.toml and apply the next time you launch the game.", C_DIM, 1);
+            draw_btn(rend, back_controls_btn, "BACK", C_PANEL, C_WHITE, 1);
+            draw_btn(rend, reset_controls_btn, "RESET DEFAULTS", C_PANEL, C_WHITE, 1);
+            SDL_RenderPresent(rend);
+            continue;
         }
 
         // ── Draw ────────────────────────────────────────────────────────────
@@ -832,6 +1330,7 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         Col lf = iso_ok ? C_DARK  : C_DIM;
         draw_btn(rend, launch_btn, iso_ok ? "Launch!" : "No disc", lc, lf, 2);
         draw_btn(rend, game_folder_btn, "CHOOSE FOLDER", C_PANEL, C_WHITE, 1);
+        draw_btn(rend, controls_btn, "CONTROLS", C_TEAL, C_DARK, 1);
 
         // ── Log panel ──
         SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
@@ -877,7 +1376,7 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         SDL_Rect bot_r = {0, H-36, W, 36};
         SDL_RenderFillRect(rend, &bot_r);
         SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
-        draw_str(rend, 16, H-26, "[B] Browse Disc   [Enter] Launch   [Esc] Quit   [Game Data] Choose Folder", C_DIM, 1);
+        draw_str(rend, 16, H-26, "[B] Browse   [Enter] Launch   [C] Controls   [Esc] Quit", C_DIM, 1);
         // Version right-aligned
         const char* ver = "Cruise Navigator v0.1";
         draw_str(rend, W - str_w(ver, 1) - 16, H-26, ver, C_BORDER, 1);
@@ -886,9 +1385,10 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
     }
 
     if (g_font_tex) { SDL_DestroyTexture(g_font_tex); g_font_tex = NULL; }
+    close_launcher_controllers();
     SDL_DestroyRenderer(rend);
     SDL_DestroyWindow(win);
-    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK | SDL_INIT_VIDEO);
 
     if (result && iso[0]) {
         strncpy(out, iso, out_len-1); out[out_len-1] = 0;
