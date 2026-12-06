@@ -1062,6 +1062,8 @@ if(NOT _mp7_bootmp7_rel_registry_text MATCHES "MP7_BOOTMP7_REL_DISPATCH_ENTRY_90
     string(REPLACE "${_mp7_bootmp7_rel_registry_26e8_needle}" "${_mp7_bootmp7_rel_registry_26e8_replacement}"
         _mp7_bootmp7_rel_registry_text "${_mp7_bootmp7_rel_registry_text}")
 
+endif()
+
 file(WRITE "${_mp7_bootmp7_rel_resume_registry}" "${_mp7_bootmp7_rel_registry_text}")
 set(MP7_CONTEXT_BOOTMP7_REL_RESUME_SOURCE "${_mp7_bootmp7_rel_resume_source}")
 set(MP7_CONTEXT_BOOTMP7_REL_REGISTRY_SOURCE "${_mp7_bootmp7_rel_resume_registry}")
