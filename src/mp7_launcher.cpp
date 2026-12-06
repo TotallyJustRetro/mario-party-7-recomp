@@ -33,6 +33,9 @@
 #include <vector>
 #include <algorithm>
 #include <cctype>
+#include <cstring>
+#include <cstddef>
+#include <cstdlib>
 #include <thread>
 #include <exception>
 
@@ -586,6 +589,7 @@ static const char* const kInputControlLabels[kInputControlCount] = {
 struct LauncherInputBindings {
     std::array<std::string, kInputControlCount> keyboard;
     std::array<std::string, kInputControlCount> gamepad;
+    std::vector<std::string> top_level_options; // Preserve glyphs/stick_deadzone from input.toml.
 };
 
 static LauncherInputBindings default_launcher_input_bindings() {
@@ -656,8 +660,12 @@ static void load_launcher_input_bindings(LauncherInputBindings& out) {
             continue;
         }
         const size_t equals = line.find('=');
-        if (equals == std::string::npos || table == Table::None) continue;
+        if (equals == std::string::npos) continue;
         const std::string key = input_trim(line.substr(0, equals));
+        if (table == Table::None) {
+            if (key == "glyphs" || key == "stick_deadzone") out.top_level_options.push_back(line);
+            continue;
+        }
         const std::string value = input_parse_toml_value(line.substr(equals + 1));
         for (int i = 0; i < kInputControlCount; ++i) {
             if (key != kInputControlNames[i]) continue;
@@ -689,7 +697,9 @@ static bool save_launcher_input_bindings(const LauncherInputBindings& b, std::st
         return false;
     }
 
-    file << "# Cruise Navigator controller and keyboard bindings\n\n[keyboard]\n";
+    file << "# Cruise Navigator controller and keyboard bindings\n";
+    for (const std::string& option : b.top_level_options) file << option << "\n";
+    file << "\n[keyboard]\n";
     for (int i = 0; i < kInputControlCount; ++i)
         file << kInputControlNames[i] << " = \"" << b.keyboard[i] << "\"\n";
     file << "\n[gamepad]\n";
@@ -1078,7 +1088,9 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
                         } else if (btn_hit(scan_controllers_btn, e.button.x, e.button.y)) {
                             refresh_launcher_controllers();
                         } else if (btn_hit(reset_controls_btn, e.button.x, e.button.y)) {
+                            const std::vector<std::string> preserved_options = input_bindings.top_level_options;
                             input_bindings = default_launcher_input_bindings();
+                            input_bindings.top_level_options = preserved_options;
                             std::string error;
                             if (save_launcher_input_bindings(input_bindings, error))
                                 input_status = "Default keyboard and controller bindings restored.";

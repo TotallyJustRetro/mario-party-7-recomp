@@ -24,12 +24,16 @@ if(NOT _mp7_pad_text MATCHES "MP7_PAD_STATE_SYNC_IMPL")
         "PadState g_pad[4] = {connected_pad(), {}, {}, {}};"
         "PadState g_pad[4] = {connected_pad(), {}, {}, {}};\\n\\nnamespace {\\nstd::mutex g_pad_state_mutex;\\n}\\n\\nPadState get_pad_state(uint32_t port) {\\n    if (port >= 4) return {};\\n    std::lock_guard<std::mutex> lock(g_pad_state_mutex);\\n    return g_pad[port];\\n}\\n\\nvoid get_pad_states(PadState out[4]) {\\n    if (!out) return;\\n    std::lock_guard<std::mutex> lock(g_pad_state_mutex);\\n    for (uint32_t port = 0; port < 4; ++port) out[port] = g_pad[port];\\n}\\n\\nvoid set_pad_input_state(uint32_t port, const PadState& state) {\\n    if (port >= 4) return;\\n    std::lock_guard<std::mutex> lock(g_pad_state_mutex);\\n    const bool rumble = state.connected && g_pad[port].rumble;\\n    g_pad[port] = state;\\n    g_pad[port].rumble = rumble;\\n}\\n\\nvoid set_pad_rumble(uint32_t port, bool rumble) {\\n    if (port >= 4) return;\\n    std::lock_guard<std::mutex> lock(g_pad_state_mutex);\\n    g_pad[port].rumble = rumble && g_pad[port].connected;\\n} // MP7_PAD_STATE_SYNC_IMPL"
         _mp7_pad_text "${_mp7_pad_text}")
-    string(REPLACE "        const PadState& s = g_pad[port];" "        const PadState s = get_pad_state(port);" _mp7_pad_text "${_mp7_pad_text}")
+    string(REPLACE
+        "    const uint32_t status = ctx->r[3];\\n    for (uint32_t port = 0; port < 4; ++port) {"
+        "    const uint32_t status = ctx->r[3];\\n    PadState pad_snapshot[4]{};\\n    get_pad_states(pad_snapshot);\\n    for (uint32_t port = 0; port < 4; ++port) {"
+        _mp7_pad_text "${_mp7_pad_text}")
+    string(REPLACE "        const PadState& s = g_pad[port];" "        const PadState& s = pad_snapshot[port];" _mp7_pad_text "${_mp7_pad_text}")
     string(REPLACE "    if (chan < 4) g_pad[chan].rumble = command == 1;" "    if (chan < 4) set_pad_rumble(chan, command == 1);" _mp7_pad_text "${_mp7_pad_text}")
     if(NOT _mp7_pad_text MATCHES "get_pad_states\\(PadState out")
         message(FATAL_ERROR "Could not install thread-safe accessors for gcrecomp PAD state.")
     endif()
-    if(NOT _mp7_pad_text MATCHES "get_pad_state\\(port\\)")
+    if(NOT _mp7_pad_text MATCHES "get_pad_states\\(pad_snapshot\\)")
         message(FATAL_ERROR "Could not switch PADRead to lock-protected state snapshots.")
     endif()
     if(NOT _mp7_pad_text MATCHES "set_pad_rumble")
