@@ -618,7 +618,7 @@ int main(int argc, char** argv) {
     std::atomic<bool> guest_finished{false};
     std::thread guest_thread([&]() {
         cn_log(0, "[host] Guest execution thread started at 0x%08X.", dol_entry_point);
-        g_func_table.call(dol_entry_point, &g_ctx, &g_mem);
+        run_guest_context(dol_entry_point, &g_ctx, &g_mem);
         guest_finished.store(true, std::memory_order_release);
     });
 
