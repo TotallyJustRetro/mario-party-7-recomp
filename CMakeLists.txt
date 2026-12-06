@@ -534,6 +534,27 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
         list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_bootmp7_rel_context_resume>)
     endif()
 
+    # The synthetic 0xCC entry must be in the active REL registry as well.
+    # Replace the stale prebuilt registration object with the patched source.
+    get_filename_component(_mp7_bootmp7_rel_registry_name
+        "${MP7_CONTEXT_BOOTMP7_REL_REGISTRY_SOURCE}" NAME)
+    string(REPLACE "." "\\." _mp7_bootmp7_rel_registry_object_regex
+        "${_mp7_bootmp7_rel_registry_name}.obj")
+    list(FILTER MP7_GAME_OBJECTS EXCLUDE REGEX "${_mp7_bootmp7_rel_registry_object_regex}$")
+    add_library(mp7_bootmp7_rel_resume_registry OBJECT
+        "${MP7_CONTEXT_BOOTMP7_REL_REGISTRY_SOURCE}")
+    target_include_directories(mp7_bootmp7_rel_resume_registry PRIVATE
+        "${MP7_RECOMP_DIR}"
+        "${gcrecomp_SOURCE_DIR}/include")
+    set_property(TARGET mp7_bootmp7_rel_resume_registry PROPERTY CXX_SCAN_FOR_MODULES OFF)
+    if(MSVC)
+        target_compile_options(mp7_bootmp7_rel_resume_registry PRIVATE /W0 /bigobj)
+    else()
+        target_compile_options(mp7_bootmp7_rel_resume_registry PRIVATE
+            -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
+    endif()
+    list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_bootmp7_rel_resume_registry>)
+
     # The generated registration table now includes synthetic entries for
     # saved mid-function PCs. Exclude the stale prebuilt registry and compile
     # the patched recomp_register.cpp so those entries are present at runtime.
