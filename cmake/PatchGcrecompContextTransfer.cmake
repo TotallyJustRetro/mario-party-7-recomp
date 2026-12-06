@@ -971,6 +971,38 @@ void func_900024E4(PPCContext* ctx, Memory* mem) {
         _mp7_bootmp7_rel_resume_text "${_mp7_bootmp7_rel_resume_text}")
 endif()
 
+# Crash11: the latest dump resumes at section offset 0x26E8, the
+# instruction immediately after a context-save helper call at 0x26E4.
+# Route this interior PC through func_900024E4 so its restored LR is
+# propagated by the same synthetic dispatch mechanism as the earlier sites.
+if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_ENTRY_900026E8")
+    set(_mp7_bootmp7_rel_entry_26e8_needle "void func_900024E4(PPCContext* ctx, Memory* mem) {\n")
+    set(_mp7_bootmp7_rel_entry_26e8_replacement [=[
+void func_900024E4(PPCContext* ctx, Memory* mem) {
+    if (ctx->pc == base[1] + 0x26E8u) {
+        ctx->pc = 0;
+        goto mp7_resume_label_900026E8;
+    } // MP7_BOOTMP7_RESUME_ENTRY_900026E8
+]=])
+    string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_entry_26e8_needle}" _mp7_bootmp7_rel_entry_26e8_pos)
+    if(_mp7_bootmp7_rel_entry_26e8_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install Crash11 REL continuation entry in func_900024E4.")
+    endif()
+    string(REPLACE "${_mp7_bootmp7_rel_entry_26e8_needle}" "${_mp7_bootmp7_rel_entry_26e8_replacement}"
+        _mp7_bootmp7_rel_resume_text "${_mp7_bootmp7_rel_resume_text}")
+endif()
+
+if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_LABEL_900026E8")
+    set(_mp7_bootmp7_rel_label_26e8_needle "    // 0x900026E8: lis\n")
+    set(_mp7_bootmp7_rel_label_26e8_replacement "mp7_resume_label_900026E8: // MP7_BOOTMP7_RESUME_LABEL_900026E8\n    // 0x900026E8: lis\n")
+    string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_label_26e8_needle}" _mp7_bootmp7_rel_label_26e8_pos)
+    if(_mp7_bootmp7_rel_label_26e8_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find the 0x900026E8 continuation instruction in bootmp7Dll.")
+    endif()
+    string(REPLACE "${_mp7_bootmp7_rel_label_26e8_needle}" "${_mp7_bootmp7_rel_label_26e8_replacement}"
+        _mp7_bootmp7_rel_resume_text "${_mp7_bootmp7_rel_resume_text}")
+endif()
+
 if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_LABEL_900026D0")
     set(_mp7_bootmp7_rel_label_26d0_needle "    // 0x900026D0: bl\n")
     set(_mp7_bootmp7_rel_label_26d0_replacement "mp7_resume_label_900026D0: // MP7_BOOTMP7_RESUME_LABEL_900026D0\n    // 0x900026D0: bl\n")
@@ -984,7 +1016,13 @@ endif()
 file(WRITE "${_mp7_bootmp7_rel_resume_source}" "${_mp7_bootmp7_rel_resume_text}")
 
 if(NOT _mp7_bootmp7_rel_registry_text MATCHES "MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026D0")
-    set(_mp7_bootmp7_rel_registry_26d0_needle "    {1u, 0x24E4u, func_900024E4},")
+    set(_mp7_bootmp7_rel_registry_26d0_needle "    {1u, 0x24E4u, func_900024E4},
+    // MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026E8
+    {1u, 0x26E8u, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = rel_bootmp7Dll::base[1] + 0x26E8u;
+        rel_bootmp7Dll::func_900024E4(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    }},")
     set(_mp7_bootmp7_rel_registry_26d0_replacement [=[
     {1u, 0x24E4u, func_900024E4},
     // MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026D0
