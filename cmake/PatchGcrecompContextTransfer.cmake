@@ -571,6 +571,59 @@ if(NOT _mp7_worker_wait_resume_text MATCHES "MP7_LOCAL_CONTEXT_RESUME_8000E888")
 endif()
 set(MP7_CONTEXT_WORKER_WAIT_RESUME_SOURCE "${_mp7_worker_wait_resume_source}")
 
+# fn_8000e864 returns from the saved worker context to 0x8003D5A0, which is
+# an in-function branch inside fn_8003d244 (the branch loops to 0x8003D27C).
+# Resume the owning generated function at that exact instruction.
+file(GLOB _mp7_worker_loop_candidates "${MP7_RECOMP_DIR}/recomp_*.cpp")
+set(_mp7_worker_loop_resume_source "")
+set(_mp7_worker_loop_resume_text "")
+foreach(_candidate IN LISTS _mp7_worker_loop_candidates)
+    file(READ "${_candidate}" _candidate_text)
+    string(FIND "${_candidate_text}" "void fn_8003d244(PPCContext* ctx, Memory* mem) {" _candidate_fn_pos)
+    if(NOT _candidate_fn_pos EQUAL -1)
+        if(_mp7_worker_loop_resume_source)
+            message(FATAL_ERROR "Multiple generated sources define fn_8003d244; D5A0 continuation is ambiguous.")
+        endif()
+        set(_mp7_worker_loop_resume_source "${_candidate}")
+        set(_mp7_worker_loop_resume_text "${_candidate_text}")
+    endif()
+endforeach()
+if(NOT _mp7_worker_loop_resume_source)
+    message(FATAL_ERROR "Cannot install MP7 D5A0 continuation: fn_8003d244 was not found.")
+endif()
+
+if(NOT _mp7_worker_loop_resume_text MATCHES "MP7_CONTEXT_RESUME_D5A0_ENTRY")
+    set(_mp7_worker_loop_entry_needle [=[
+void fn_8003d244(PPCContext* ctx, Memory* mem) {
+]=])
+    set(_mp7_worker_loop_entry_replacement [=[
+void fn_8003d244(PPCContext* ctx, Memory* mem) {
+    if (ctx->pc == 0x8003D5A0u) {
+        ctx->pc = 0;
+        goto label_8003D5A0;
+    } // MP7_CONTEXT_RESUME_D5A0_ENTRY
+]=])
+    string(FIND "${_mp7_worker_loop_resume_text}" "${_mp7_worker_loop_entry_needle}" _mp7_worker_loop_entry_pos)
+    if(_mp7_worker_loop_entry_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot add MP7 D5A0 resume entry to fn_8003d244.")
+    endif()
+    string(REPLACE "${_mp7_worker_loop_entry_needle}" "${_mp7_worker_loop_entry_replacement}"
+        _mp7_worker_loop_resume_text "${_mp7_worker_loop_resume_text}")
+endif()
+
+if(NOT _mp7_worker_loop_resume_text MATCHES "MP7_CONTEXT_RESUME_D5A0_LABEL")
+    set(_mp7_worker_loop_label_needle "    // 0x8003D5A0: b")
+    string(FIND "${_mp7_worker_loop_resume_text}" "${_mp7_worker_loop_label_needle}" _mp7_worker_loop_label_pos)
+    if(_mp7_worker_loop_label_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find instruction 0x8003D5A0 in fn_8003d244.")
+    endif()
+    set(_mp7_worker_loop_label_replacement "label_8003D5A0: // MP7_CONTEXT_RESUME_D5A0_LABEL\n    // 0x8003D5A0: b")
+    string(REPLACE "${_mp7_worker_loop_label_needle}" "${_mp7_worker_loop_label_replacement}"
+        _mp7_worker_loop_resume_text "${_mp7_worker_loop_resume_text}")
+endif()
+file(WRITE "${_mp7_worker_loop_resume_source}" "${_mp7_worker_loop_resume_text}")
+set(MP7_CONTEXT_WORKER_LOOP_RESUME_SOURCE "${_mp7_worker_loop_resume_source}")
+
 # The restored PC values are LR continuations inside existing functions,
 # not function entries. Give those PCs explicit table entries that reconstruct
 # the original guest call chain while retaining the saved PPC stack/registers.
@@ -706,6 +759,12 @@ if(NOT _mp7_resume_registry_text MATCHES "MP7_CONTEXT_RESUME_TRAMPOLINES")
         mp7::fn_8000e864(ctx, mem);
         throw gcrecomp::GuestContextTransfer{ctx->lr};
     });
+    // MP7_CONTEXT_RESUME_D5A0_TRAMPOLINE
+    table.register_func(0x8003D5A0, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x8003D5A0u;
+        mp7::fn_8003d244(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });
     table.register_func(0x8000E920, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
         ctx->pc = 0x8000E920u;
         mp7::fn_8000e8f4(ctx, mem);
@@ -765,7 +824,38 @@ if(NOT _mp7_resume_registry_text MATCHES "MP7_CONTEXT_RESUME_E888_TRAMPOLINE")
     file(WRITE "${_mp7_resume_registry}" "${_mp7_resume_registry_text}")
 endif()
 
-message(STATUS "MP7 continuation trampolines installed for 0x8000E830, 0x8000E888, 0x8000E920, 0x8003C3E8, 0x80005AB4, and 0x800032AC.")
+# Existing registration tables may already have been initialized before this
+# patch. Install the newly observed D5A0 thunk independently of the one-time
+# legacy trampoline insertion block.
+if(NOT _mp7_resume_registry_text MATCHES "MP7_CONTEXT_RESUME_D5A0_TRAMPOLINE")
+    set(_mp7_d5a0_registry_needle [=[
+    table.register_func(0x8000E888, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x8000E888u;
+        mp7::fn_8000e864(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });]=])
+    set(_mp7_d5a0_registry_replacement [=[
+    table.register_func(0x8000E888, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x8000E888u;
+        mp7::fn_8000e864(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });
+    // MP7_CONTEXT_RESUME_D5A0_TRAMPOLINE
+    table.register_func(0x8003D5A0, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x8003D5A0u;
+        mp7::fn_8003d244(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });]=])
+    string(FIND "${_mp7_resume_registry_text}" "${_mp7_d5a0_registry_needle}" _mp7_d5a0_registry_pos)
+    if(_mp7_d5a0_registry_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install D5A0 continuation thunk after the E888 registration.")
+    endif()
+    string(REPLACE "${_mp7_d5a0_registry_needle}" "${_mp7_d5a0_registry_replacement}"
+        _mp7_resume_registry_text "${_mp7_resume_registry_text}")
+    file(WRITE "${_mp7_resume_registry}" "${_mp7_resume_registry_text}")
+endif()
+
+message(STATUS "MP7 continuation trampolines installed for 0x8000E830, 0x8000E888, 0x8000E920, 0x8003C3E8, 0x8003D5A0, 0x80005AB4, and 0x800032AC.")
 
 set(MP7_CONTEXT_TRANSFER_SOURCE "${_mp7_context_guest_source}")
 message(STATUS "MP7 guest context-transfer support installed.")
