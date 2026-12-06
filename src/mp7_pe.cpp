@@ -217,7 +217,7 @@ void mp7_pe_poll(PPCContext*, Memory* mem) {
             uint32_t queue_head = 0;
             if (!mp7_draw_done_waiter_present(mem, &queue_head)) {
                 trace_event("[MP7 PE] defer Finish until GP7E01 waiter is queued "
-                            "queue=0x%08X head=0x%08X\\n",
+                            "queue=0x%08X head=0x%08X\n",
                             kMp7DrawDoneWaitQueue, queue_head);
                 continue;
             }
