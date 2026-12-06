@@ -106,6 +106,7 @@ set(MP7_GROUP_MANIFEST "" CACHE FILEPATH
 set(MP7_EXTERNAL_GAME_OBJECTS_DIR "" CACHE PATH
     "Directory containing precompiled generated game .obj files for the final link")
 
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompContextTransfer.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchMP7StartupTrace.cmake")
 
 if(MP7_BUILD_GROUP AND MP7_EXTERNAL_GAME_OBJECTS_DIR)
@@ -303,6 +304,23 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
             list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:${_mp7_extra_target}>)
             math(EXPR _mp7_extra_trace_index "${_mp7_extra_trace_index} + 1")
         endforeach()
+    else()
+        # The context-restore translation is patched in recomp_0000.cpp. Do
+        # not link the stale matrix object when diagnostics are disabled.
+        list(FILTER MP7_PREBUILT_GAME_OBJECTS EXCLUDE REGEX "recomp_0000\\.cpp\\.obj$")
+        set(MP7_GAME_OBJECTS ${MP7_PREBUILT_GAME_OBJECTS})
+        add_library(mp7_context_transfer OBJECT "${MP7_CONTEXT_TRANSFER_SOURCE}")
+        target_include_directories(mp7_context_transfer PRIVATE
+            "${MP7_RECOMP_DIR}"
+            "${gcrecomp_SOURCE_DIR}/include")
+        set_property(TARGET mp7_context_transfer PROPERTY CXX_SCAN_FOR_MODULES OFF)
+        if(MSVC)
+            target_compile_options(mp7_context_transfer PRIVATE /W0 /bigobj)
+        else()
+            target_compile_options(mp7_context_transfer PRIVATE
+                -Wno-overflow -Wno-unused-variable -Wno-unused-but-set-variable)
+        endif()
+        list(APPEND MP7_GAME_OBJECTS $<TARGET_OBJECTS:mp7_context_transfer>)
     endif()
 else()
     add_library(mp7_recompiled_game OBJECT ${MP7_SELECTED_GAME_SOURCES})
