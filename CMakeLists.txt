@@ -45,6 +45,10 @@ FetchContent_Declare(gcrecomp
     GIT_TAG 4da822cee8bfb590723823cba312ceb418346308)
 FetchContent_MakeAvailable(gcrecomp)
 
+# Always retain the small thread-local guest-context tracker used by the
+# one-shot stall snapshot. High-volume audit output remains opt-in below.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompGuestContext.cmake")
+
 if(MP7_ENABLE_VERBOSE_DIAGNOSTICS)
     target_compile_definitions(gcrecomp_runtime PRIVATE MP7_ENABLE_VERBOSE_DIAGNOSTICS=1)
 endif()
