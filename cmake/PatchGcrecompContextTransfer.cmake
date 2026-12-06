@@ -940,6 +940,24 @@ if(NOT _mp7_bootmp7_rel_registry_text MATCHES "MP7_BOOTMP7_REL_DISPATCH_ENTRY_90
     string(REPLACE "${_mp7_bootmp7_rel_registry_needle}" "${_mp7_bootmp7_rel_registry_replacement}"
         _mp7_bootmp7_rel_registry_text "${_mp7_bootmp7_rel_registry_text}")
 endif()
+if(NOT _mp7_bootmp7_rel_registry_text MATCHES "MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026E8")
+    set(_mp7_bootmp7_rel_registry_26e8_needle "    // MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026D0")
+    set(_mp7_bootmp7_rel_registry_26e8_replacement [=[
+    // MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026E8
+    {1u, 0x26E8u, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = rel_bootmp7Dll::base[1] + 0x26E8u;
+        rel_bootmp7Dll::func_900024E4(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    }},
+    // MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026D0]=])
+    string(FIND "${_mp7_bootmp7_rel_registry_text}" "${_mp7_bootmp7_rel_registry_26e8_needle}" _mp7_bootmp7_rel_registry_26e8_pos)
+    if(_mp7_bootmp7_rel_registry_26e8_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot register Crash11 REL continuation before the 0x26D0 entry.")
+    endif()
+    string(REPLACE "${_mp7_bootmp7_rel_registry_26e8_needle}" "${_mp7_bootmp7_rel_registry_26e8_replacement}"
+        _mp7_bootmp7_rel_registry_text "${_mp7_bootmp7_rel_registry_text}")
+endif()
+
 file(WRITE "${_mp7_bootmp7_rel_resume_registry}" "${_mp7_bootmp7_rel_registry_text}")
 
 # Crash10: the resumed REL context at runtime PC 0x805D77B4 is the
@@ -1016,13 +1034,7 @@ endif()
 file(WRITE "${_mp7_bootmp7_rel_resume_source}" "${_mp7_bootmp7_rel_resume_text}")
 
 if(NOT _mp7_bootmp7_rel_registry_text MATCHES "MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026D0")
-    set(_mp7_bootmp7_rel_registry_26d0_needle "    {1u, 0x24E4u, func_900024E4},
-    // MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026E8
-    {1u, 0x26E8u, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
-        ctx->pc = rel_bootmp7Dll::base[1] + 0x26E8u;
-        rel_bootmp7Dll::func_900024E4(ctx, mem);
-        throw gcrecomp::GuestContextTransfer{ctx->lr};
-    }},")
+    set(_mp7_bootmp7_rel_registry_26d0_needle "    {1u, 0x24E4u, func_900024E4},")
     set(_mp7_bootmp7_rel_registry_26d0_replacement [=[
     {1u, 0x24E4u, func_900024E4},
     // MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026D0
