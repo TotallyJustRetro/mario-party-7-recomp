@@ -495,6 +495,82 @@ endif()
 file(WRITE "${_mp7_worker_caller_source}" "${_mp7_worker_caller_text}")
 set(MP7_CONTEXT_WORKER_CALLER_RESUME_SOURCE "${_mp7_worker_caller_source}")
 
+# A second worker-side context helper at 0x8000E864 restores its caller at
+# 0x8000E888. The crash3 RAM dump reached that continuation after the earlier
+# E830/C3E8 resumes, so give this helper the same local-resume treatment.
+file(GLOB _mp7_worker_wait_candidates "${MP7_RECOMP_DIR}/recomp_*.cpp")
+set(_mp7_worker_wait_resume_source "")
+set(_mp7_worker_wait_resume_text "")
+foreach(_candidate IN LISTS _mp7_worker_wait_candidates)
+    file(READ "${_candidate}" _candidate_text)
+    string(FIND "${_candidate_text}" "void fn_8000e864(PPCContext* ctx, Memory* mem) {" _candidate_fn_pos)
+    if(NOT _candidate_fn_pos EQUAL -1)
+        if(_mp7_worker_wait_resume_source)
+            message(FATAL_ERROR "Multiple generated sources define fn_8000e864; E888 continuation is ambiguous.")
+        endif()
+        set(_mp7_worker_wait_resume_source "${_candidate}")
+        set(_mp7_worker_wait_resume_text "${_candidate_text}")
+    endif()
+endforeach()
+if(NOT _mp7_worker_wait_resume_source)
+    message(FATAL_ERROR "Cannot install MP7 E888 worker continuation: fn_8000e864 was not found.")
+endif()
+
+if(NOT _mp7_worker_wait_resume_text MATCHES "MP7_LOCAL_CONTEXT_RESUME_8000E888")
+    set(_mp7_worker_wait_signature "void fn_8000e864(PPCContext* ctx, Memory* mem) {")
+    string(FIND "${_mp7_worker_wait_resume_text}" "${_mp7_worker_wait_signature}" _mp7_worker_wait_fn_start)
+    string(SUBSTRING "${_mp7_worker_wait_resume_text}" ${_mp7_worker_wait_fn_start} -1 _mp7_worker_wait_fn_tail)
+
+    set(_mp7_worker_wait_needle [=[
+    // 0x8000E884: bl
+    ctx->lr = 0x8000E888u; fn_8000b72c(ctx, mem); // bl]=])
+    string(FIND "${_mp7_worker_wait_fn_tail}" "${_mp7_worker_wait_needle}" _mp7_worker_wait_pos)
+    if(_mp7_worker_wait_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install MP7 E888 worker continuation: call at 0x8000E884 was not found.")
+    endif()
+    set(_mp7_worker_wait_replacement [=[
+    // 0x8000E884: bl
+    try {
+        ctx->lr = 0x8000E888u; fn_8000b72c(ctx, mem); // bl
+    } catch (const gcrecomp::GuestContextTransfer& transfer) {
+        if (transfer.target == 0x8000E888u) {
+            goto label_8000E888;
+        }
+        throw;
+    }
+label_8000E888: // MP7_LOCAL_CONTEXT_RESUME_8000E888
+    // 0x8000E888: cmpwi]=])
+    string(REPLACE "${_mp7_worker_wait_needle}" "${_mp7_worker_wait_replacement}"
+        _mp7_worker_wait_fn_tail "${_mp7_worker_wait_fn_tail}")
+    string(SUBSTRING "${_mp7_worker_wait_resume_text}" 0 ${_mp7_worker_wait_fn_start} _mp7_worker_wait_prefix)
+    set(_mp7_worker_wait_resume_text "${_mp7_worker_wait_prefix}${_mp7_worker_wait_fn_tail}")
+    file(WRITE "${_mp7_worker_wait_resume_source}" "${_mp7_worker_wait_resume_text}")
+endif()
+
+if(NOT _mp7_worker_wait_resume_text MATCHES "MP7_CONTEXT_RESUME_E888_ENTRY")
+    set(_mp7_worker_wait_entry_needle [=[
+void fn_8000e864(PPCContext* ctx, Memory* mem) {
+]=])
+    set(_mp7_worker_wait_entry_replacement [=[
+void fn_8000e864(PPCContext* ctx, Memory* mem) {
+    if (ctx->pc == 0x8000E888u) {
+        ctx->pc = 0;
+        goto label_8000E888;
+    } // MP7_CONTEXT_RESUME_E888_ENTRY
+]=])
+    string(FIND "${_mp7_worker_wait_resume_text}" "${_mp7_worker_wait_entry_needle}" _mp7_worker_wait_entry_pos)
+    if(_mp7_worker_wait_entry_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot add MP7 E888 resume entry to fn_8000e864.")
+    endif()
+    string(REPLACE "${_mp7_worker_wait_entry_needle}" "${_mp7_worker_wait_entry_replacement}"
+        _mp7_worker_wait_resume_text "${_mp7_worker_wait_resume_text}")
+    file(WRITE "${_mp7_worker_wait_resume_source}" "${_mp7_worker_wait_resume_text}")
+endif()
+if(NOT _mp7_worker_wait_resume_text MATCHES "MP7_LOCAL_CONTEXT_RESUME_8000E888")
+    message(FATAL_ERROR "The MP7 E888 worker resume label is missing from fn_8000e864.")
+endif()
+set(MP7_CONTEXT_WORKER_WAIT_RESUME_SOURCE "${_mp7_worker_wait_resume_source}")
+
 # The restored PC values are LR continuations inside existing functions,
 # not function entries. Give those PCs explicit table entries that reconstruct
 # the original guest call chain while retaining the saved PPC stack/registers.
@@ -622,6 +698,12 @@ if(NOT _mp7_resume_registry_text MATCHES "MP7_CONTEXT_RESUME_TRAMPOLINES")
     table.register_func(0x8000E830, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
         ctx->pc = 0x8000E830u;
         mp7::fn_8000e7e4(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });
+    // MP7_CONTEXT_RESUME_E888_TRAMPOLINE
+    table.register_func(0x8000E888, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x8000E888u;
+        mp7::fn_8000e864(ctx, mem);
         throw gcrecomp::GuestContextTransfer{ctx->lr};
     });
     table.register_func(0x8000E920, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
