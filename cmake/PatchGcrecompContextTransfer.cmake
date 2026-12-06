@@ -734,7 +734,38 @@ if(NOT _mp7_resume_registry_text MATCHES "MP7_CONTEXT_RESUME_TRAMPOLINES")
     file(WRITE "${_mp7_resume_registry}" "${_mp7_resume_registry_text}")
 endif()
 
-message(STATUS "MP7 continuation trampolines installed for 0x8000E830, 0x8000E920, 0x8003C3E8, 0x80005AB4, and 0x800032AC.")
+# Existing generated registry files already contain MP7_CONTEXT_RESUME_TRAMPOLINES,
+# so the original one-time insertion block above will be skipped. Add the E888
+# thunk independently and idempotently for those generated sources.
+if(NOT _mp7_resume_registry_text MATCHES "MP7_CONTEXT_RESUME_E888_TRAMPOLINE")
+    set(_mp7_e888_registry_needle [=[
+    table.register_func(0x8000E830, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x8000E830u;
+        mp7::fn_8000e7e4(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });]=])
+    set(_mp7_e888_registry_replacement [=[
+    table.register_func(0x8000E830, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x8000E830u;
+        mp7::fn_8000e7e4(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });
+    // MP7_CONTEXT_RESUME_E888_TRAMPOLINE
+    table.register_func(0x8000E888, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x8000E888u;
+        mp7::fn_8000e864(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });]=])
+    string(FIND "${_mp7_resume_registry_text}" "${_mp7_e888_registry_needle}" _mp7_e888_registry_pos)
+    if(_mp7_e888_registry_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install E888 continuation thunk after the E830 registration.")
+    endif()
+    string(REPLACE "${_mp7_e888_registry_needle}" "${_mp7_e888_registry_replacement}"
+        _mp7_resume_registry_text "${_mp7_resume_registry_text}")
+    file(WRITE "${_mp7_resume_registry}" "${_mp7_resume_registry_text}")
+endif()
+
+message(STATUS "MP7 continuation trampolines installed for 0x8000E830, 0x8000E888, 0x8000E920, 0x8003C3E8, 0x80005AB4, and 0x800032AC.")
 
 set(MP7_CONTEXT_TRANSFER_SOURCE "${_mp7_context_guest_source}")
 message(STATUS "MP7 guest context-transfer support installed.")
