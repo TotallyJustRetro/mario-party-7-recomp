@@ -1,0 +1,129 @@
+name: Inspect MP7 Wait Event Byte
+
+on:
+  pull_request:
+    branches: [test-parallel-cmake-source-groups]
+    paths:
+      - ".github/workflows/inspect-wait-event.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out build project
+        uses: actions/checkout@v4
+
+      - name: Check out private generated MP7 source bundle
+        uses: actions/checkout@v4
+        with:
+          repository: TotallyJustRetro/mp7-recomp-private-sources
+          ref: main
+          token: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+          path: private-mp7-sources
+          persist-credentials: false
+
+      - name: Extract generated source files
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE 'private-mp7-sources\mp7-gcrecomp-output.zip'
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:GITHUB_WORKSPACE -Force
+          $generated = Join-Path $env:GITHUB_WORKSPACE 'mp7-gcrecomp-out'
+          if (-not (Test-Path -LiteralPath $generated)) { throw 'Generated source directory is missing.' }
+
+      - name: Find every wait-byte access and dump containing guest functions
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE 'mp7-gcrecomp-out'
+          $files = @(Get-ChildItem -LiteralPath $generated -Filter 'recomp_*.cpp' -File)
+          $result = Join-Path $env:GITHUB_WORKSPACE 'wait-byte-write-audit.txt'
+          'MP7 wait event byte audit for r13-27624 (runtime address 0x802F35F8)' | Set-Content -LiteralPath $result -Encoding utf8
+          'Observed wait queue: r13-27620 (runtime address 0x802F35FC)' | Add-Content -LiteralPath $result
+
+          $functionBodies = @{}
+          foreach ($file in $files) {
+            $source = Get-Content -LiteralPath $file.FullName
+            $hits = @(Select-String -LiteralPath $file.FullName -SimpleMatch -Pattern @('-27624', '-27620', '0xFFFF93D8', '0xFFFF93DC'))
+            foreach ($hit in $hits) {
+              $start = -1
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 5000; $i--) {
+                if ($source[$i] -match '^void ([A-Za-z_][A-Za-z0-9_]*)\(PPCContext\* ctx, Memory\* mem\) \{') { $start = $i; break }
+              }
+              $functionName = 'UNKNOWN_FUNCTION'
+              if ($start -ge 0) { $functionName = [regex]::Match($source[$start], '^void ([A-Za-z_][A-Za-z0-9_]*)').Groups[1].Value }
+              '' | Add-Content -LiteralPath $result
+              ('REFERENCE {0}:{1} function={2}' -f $file.FullName, $hit.LineNumber, $functionName) | Add-Content -LiteralPath $result
+              ('  ' + $source[$hit.LineNumber - 1].Trim()) | Add-Content -LiteralPath $result
+              if ($start -ge 0 -and -not $functionBodies.ContainsKey($functionName)) {
+                $end = $start + 1
+                while ($end -lt $source.Length -and $source[$end] -notmatch '^// ---- (?:fn|func)_') { $end++ }
+                $functionBodies[$functionName] = @{ Path = $file.FullName; Lines = $source; Start = $start; End = [Math]::Min($end, $source.Length) }
+              }
+            }
+          }
+
+          ' | Out-Null
+          '' | Add-Content -LiteralPath $result
+          '===== FULL FUNCTIONS CONTAINING -27624 / -27620 REFERENCES =====' | Add-Content -LiteralPath $result
+          foreach ($name in ($functionBodies.Keys | Sort-Object)) {
+            $entry = $functionBodies[$name]
+            '' | Add-Content -LiteralPath $result
+            ('===== {0} ({1}) =====' -f $name, $entry.Path) | Add-Content -LiteralPath $result
+            for ($i = $entry.Start; $i -lt $entry.End; $i++) { ('{0}: {1}' -f ($i + 1), $entry.Lines[$i]) | Add-Content -LiteralPath $result }
+          }
+
+          ' | Out-Null
+          '' | Add-Content -LiteralPath $result
+          '===== DIRECT CALL REFERENCES TO MATCHED FUNCTIONS =====' | Add-Content -LiteralPath $result
+          foreach ($name in ($functionBodies.Keys | Sort-Object)) {
+            '' | Add-Content -LiteralPath $result
+            ('----- {0}(ctx, mem) -----' -f $name) | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern ("$name(ctx, mem)"))
+            foreach ($hit in $hits | Select-Object -First 200) { ('{0}:{1}: {2}' -f $hit.Path, $hit.LineNumber, $hit.Line.Trim()) | Add-Content -LiteralPath $result }
+            if ($hits.Count -eq 0) { 'No direct call reference found.' | Add-Content -LiteralPath $result }
+          }
+
+          ' | Out-Null
+          '' | Add-Content -LiteralPath $result
+          '===== QUEUE WAIT / WAKE HELPER IMPLEMENTATIONS =====' | Add-Content -LiteralPath $result
+          foreach ($name in @('fn_800a5c10', 'fn_800a5cfc')) {
+            $pattern = "^void $name\(PPCContext\* ctx, Memory\* mem\) \{"
+            $definition = $null
+            foreach ($file in $files) { $definition = Select-String -LiteralPath $file.FullName -Pattern $pattern | Select-Object -First 1; if ($definition) { break } }
+            '' | Add-Content -LiteralPath $result
+            ('===== {0} =====' -f $name) | Add-Content -LiteralPath $result
+            if (-not $definition) { 'Definition not found.' | Add-Content -LiteralPath $result; continue }
+            $source = Get-Content -LiteralPath $definition.Path
+            $start = $definition.LineNumber - 1
+            for ($i = $start; $i -lt $source.Length; $i++) {
+              ('{0}: {1}' -f ($i + 1), $source[$i]) | Add-Content -LiteralPath $result
+              if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
+            }
+          }
+
+          $registration = Join-Path $generated 'recomp_register.cpp'
+          if (Test-Path -LiteralPath $registration) {
+            '' | Add-Content -LiteralPath $result
+            '===== FUNCTION REGISTRATION ENTRIES =====' | Add-Content -LiteralPath $result
+            foreach ($name in ($functionBodies.Keys | Sort-Object)) {
+              Select-String -LiteralPath $registration -SimpleMatch -Pattern $name -Context 2,2 | ForEach-Object {
+                ('{0}: {1}' -f $_.LineNumber, $_.Line) | Add-Content -LiteralPath $result
+                foreach ($line in $_.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+                foreach ($line in $_.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              }
+            }
+          }
+
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload wait-byte writer audit
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp7-wait-byte-write-audit
+          path: wait-byte-write-audit.txt
+          if-no-files-found: error
+          retention-days: 7
