@@ -1,36 +1,36 @@
 # Install a bounded, guest-thread-safe startup stall snapshot.
 # The UI thread requests it atomically; guest RAM is read only at a guest poll point.
 
-set(_mp7_stall_header "\${CMAKE_CURRENT_SOURCE_DIR}/src/mp7_stall_diagnostics.h")
-set(_mp7_stall_source "\${CMAKE_CURRENT_SOURCE_DIR}/src/mp7_stall_diagnostics.cpp")
-if(NOT EXISTS "\${_mp7_stall_header}" OR NOT EXISTS "\${_mp7_stall_source}")
+set(_mp7_stall_header "${CMAKE_CURRENT_SOURCE_DIR}/src/mp7_stall_diagnostics.h")
+set(_mp7_stall_source "${CMAKE_CURRENT_SOURCE_DIR}/src/mp7_stall_diagnostics.cpp")
+if(NOT EXISTS "${_mp7_stall_header}" OR NOT EXISTS "${_mp7_stall_source}")
     message(FATAL_ERROR "MP7 stall diagnostic source/header is missing.")
 endif()
-target_sources(gcrecomp_runtime PRIVATE "\${_mp7_stall_source}")
-target_include_directories(gcrecomp_runtime PRIVATE "\${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_sources(gcrecomp_runtime PRIVATE "${_mp7_stall_source}")
+target_include_directories(gcrecomp_runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
-set(_mp7_threads_header "\${gcrecomp_SOURCE_DIR}/include/gcrecomp/threads.h")
-set(_mp7_threads_source "\${gcrecomp_SOURCE_DIR}/src/os/threads.cpp")
-if(NOT EXISTS "\${_mp7_threads_header}" OR NOT EXISTS "\${_mp7_threads_source}")
+set(_mp7_threads_header "${gcrecomp_SOURCE_DIR}/include/gcrecomp/threads.h")
+set(_mp7_threads_source "${gcrecomp_SOURCE_DIR}/src/os/threads.cpp")
+if(NOT EXISTS "${_mp7_threads_header}" OR NOT EXISTS "${_mp7_threads_source}")
     message(FATAL_ERROR "Cannot install MP7 scheduler snapshot: gcrecomp thread files are missing.")
 endif()
 
-file(READ "\${_mp7_threads_header}" _mp7_threads_header_text)
+file(READ "${_mp7_threads_header}" _mp7_threads_header_text)
 if(NOT _mp7_threads_header_text MATCHES "MP7_SCHEDULER_DIAGNOSTIC_SNAPSHOT")
     string(REPLACE "#include <cstdint>" "#include <cstdint>\n#include <cstdio>"
-        _mp7_threads_header_text "\${_mp7_threads_header_text}")
+        _mp7_threads_header_text "${_mp7_threads_header_text}")
     set(_mp7_threads_decl_needle "uint64_t idle_ns();")
-    string(FIND "\${_mp7_threads_header_text}" "\${_mp7_threads_decl_needle}" _mp7_threads_decl_pos)
+    string(FIND "${_mp7_threads_header_text}" "${_mp7_threads_decl_needle}" _mp7_threads_decl_pos)
     if(_mp7_threads_decl_pos EQUAL -1)
         message(FATAL_ERROR "Cannot install MP7 scheduler snapshot declaration.")
     endif()
-    string(REPLACE "\${_mp7_threads_decl_needle}"
+    string(REPLACE "${_mp7_threads_decl_needle}"
         "uint64_t idle_ns();\n// MP7_SCHEDULER_DIAGNOSTIC_SNAPSHOT: bounded read-only scheduler/TCB report.\nvoid write_diagnostic_snapshot(std::FILE* out);"
-        _mp7_threads_header_text "\${_mp7_threads_header_text}")
-    file(WRITE "\${_mp7_threads_header}" "\${_mp7_threads_header_text}")
+        _mp7_threads_header_text "${_mp7_threads_header_text}")
+    file(WRITE "${_mp7_threads_header}" "${_mp7_threads_header_text}")
 endif()
 
-file(READ "\${_mp7_threads_source}" _mp7_threads_source_text)
+file(READ "${_mp7_threads_source}" _mp7_threads_source_text)
 if(NOT _mp7_threads_source_text MATCHES "MP7_SCHEDULER_DIAGNOSTIC_SNAPSHOT")
     set(_mp7_thread_count_needle [=[
 size_t thread_count() {
@@ -38,7 +38,7 @@ size_t thread_count() {
     return S().threads.size();
 }
 ]=])
-    string(FIND "\${_mp7_threads_source_text}" "\${_mp7_thread_count_needle}" _mp7_thread_count_pos)
+    string(FIND "${_mp7_threads_source_text}" "${_mp7_thread_count_needle}" _mp7_thread_count_pos)
     if(_mp7_thread_count_pos EQUAL -1)
         message(FATAL_ERROR "Cannot install MP7 scheduler snapshot: thread_count() anchor was not found.")
     endif()
@@ -113,37 +113,37 @@ void write_diagnostic_snapshot(std::FILE* out) {
     std::fflush(out);
 }
 ]=])
-    string(REPLACE "\${_mp7_thread_count_needle}" "\${_mp7_thread_count_replacement}"
-        _mp7_threads_source_text "\${_mp7_threads_source_text}")
-    file(WRITE "\${_mp7_threads_source}" "\${_mp7_threads_source_text}")
+    string(REPLACE "${_mp7_thread_count_needle}" "${_mp7_thread_count_replacement}"
+        _mp7_threads_source_text "${_mp7_threads_source_text}")
+    file(WRITE "${_mp7_threads_source}" "${_mp7_threads_source_text}")
 endif()
 
-set(_mp7_memory_source "\${gcrecomp_SOURCE_DIR}/src/runtime/memory.cpp")
-if(NOT EXISTS "\${_mp7_memory_source}")
+set(_mp7_memory_source "${gcrecomp_SOURCE_DIR}/src/runtime/memory.cpp")
+if(NOT EXISTS "${_mp7_memory_source}")
     message(FATAL_ERROR "Cannot install MP7 stall snapshot hook: gcrecomp memory.cpp is missing.")
 endif()
-file(READ "\${_mp7_memory_source}" _mp7_memory_text)
+file(READ "${_mp7_memory_source}" _mp7_memory_text)
 if(NOT _mp7_memory_text MATCHES "MP7_STALL_DIAGNOSTICS_HOOK")
     set(_mp7_memory_include_needle "#include \"mp7_ai.h\" // MP7_AI_RUNTIME_PATCH")
-    string(FIND "\${_mp7_memory_text}" "\${_mp7_memory_include_needle}" _mp7_memory_include_pos)
+    string(FIND "${_mp7_memory_text}" "${_mp7_memory_include_needle}" _mp7_memory_include_pos)
     if(_mp7_memory_include_pos EQUAL -1)
         message(FATAL_ERROR "Cannot install MP7 stall snapshot hook: AI runtime include anchor was not found.")
     endif()
-    string(REPLACE "\${_mp7_memory_include_needle}"
-        "\${_mp7_memory_include_needle}\n#include \"mp7_stall_diagnostics.h\" // MP7_STALL_DIAGNOSTICS_HOOK"
-        _mp7_memory_text "\${_mp7_memory_text}")
+    string(REPLACE "${_mp7_memory_include_needle}"
+        "${_mp7_memory_include_needle}\n#include \"mp7_stall_diagnostics.h\" // MP7_STALL_DIAGNOSTICS_HOOK"
+        _mp7_memory_text "${_mp7_memory_text}")
     set(_mp7_memory_poll_needle "        mp7_ai_poll(self);")
-    string(FIND "\${_mp7_memory_text}" "\${_mp7_memory_poll_needle}" _mp7_memory_poll_pos)
+    string(FIND "${_mp7_memory_text}" "${_mp7_memory_poll_needle}" _mp7_memory_poll_pos)
     if(_mp7_memory_poll_pos EQUAL -1)
         message(FATAL_ERROR "Cannot install MP7 stall snapshot hook: guest memory poll anchor was not found.")
     endif()
-    string(REPLACE "\${_mp7_memory_poll_needle}"
-        "\${_mp7_memory_poll_needle}\n        mp7_service_stall_snapshot(self);"
-        _mp7_memory_text "\${_mp7_memory_text}")
+    string(REPLACE "${_mp7_memory_poll_needle}"
+        "${_mp7_memory_poll_needle}\n        mp7_service_stall_snapshot(self);"
+        _mp7_memory_text "${_mp7_memory_text}")
     if(NOT _mp7_memory_text MATCHES "mp7_service_stall_snapshot\\(self\\)")
         message(FATAL_ERROR "MP7 stall snapshot hook was not installed in Memory::tick_slow.")
     endif()
-    file(WRITE "\${_mp7_memory_source}" "\${_mp7_memory_text}")
+    file(WRITE "${_mp7_memory_source}" "${_mp7_memory_text}")
 endif()
 
 message(STATUS "MP7 guest-thread-safe startup stall snapshot diagnostics installed.")
