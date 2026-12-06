@@ -465,8 +465,12 @@ std::thread::id g_gpu_render_thread;
 void (*g_original_wgp_write)(uint32_t size, uint64_t value) = nullptr;
 void (*g_original_gp_sync)() = nullptr;
 void (*g_original_read_guard_hook)(uint32_t off, uint32_t len) = nullptr;
+std::atomic<uint64_t> g_gpu_queue_request_count{0};
+std::atomic<uint64_t> g_gpu_queue_wait_ns{0};
+std::atomic<uint64_t> g_gpu_execute_ns{0};
 
 void execute_gpu_request(const GpuDispatchRequest& request) {
+    const auto execute_started = std::chrono::steady_clock::now();
     switch (request.kind) {
     case GpuDispatchKind::WriteGather:
         if (g_original_wgp_write) g_original_wgp_write(request.size, request.value);
@@ -479,6 +483,9 @@ void execute_gpu_request(const GpuDispatchRequest& request) {
             g_original_read_guard_hook(request.address, request.length);
         break;
     }
+    const auto execute_elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - execute_started).count();
+    g_gpu_execute_ns.fetch_add(static_cast<uint64_t>(execute_elapsed), std::memory_order_relaxed);
 }
 
 // The guest runs on a worker thread, while SDL3/OpenGL must stay on the
@@ -495,8 +502,13 @@ void dispatch_gpu_request(const std::shared_ptr<GpuDispatchRequest>& request) {
         g_gpu_dispatch_queue.push_back(request);
     }
 
+    const auto wait_started = std::chrono::steady_clock::now();
+    g_gpu_queue_request_count.fetch_add(1, std::memory_order_relaxed);
     std::unique_lock<std::mutex> lock(request->completion_mutex);
     request->completion_cv.wait(lock, [&request] { return request->completed; });
+    const auto wait_elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - wait_started).count();
+    g_gpu_queue_wait_ns.fetch_add(static_cast<uint64_t>(wait_elapsed), std::memory_order_relaxed);
 }
 
 void host_wgp_write(uint32_t size, uint64_t value) {
@@ -748,6 +760,9 @@ int main(int argc, char** argv) {
     uint64_t previous_gpu_draws = 0;
     uint64_t previous_gpu_vertices = 0;
     uint64_t previous_gpu_frames = 0;
+    uint64_t previous_gpu_queue_requests = 0;
+    uint64_t previous_gpu_queue_wait_ns = 0;
+    uint64_t previous_gpu_execute_ns = 0;
     unsigned stalled_watchdog_samples = 0;
     bool stall_snapshot_requested = false;
     auto next_watchdog = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -772,6 +787,22 @@ int main(int argc, char** argv) {
                    static_cast<unsigned long long>(gpu.draws),
                    static_cast<unsigned long long>(gpu.vertices),
                    static_cast<unsigned long long>(frames));
+
+            const uint64_t queue_requests = g_gpu_queue_request_count.load(std::memory_order_relaxed);
+            const uint64_t queue_wait_ns = g_gpu_queue_wait_ns.load(std::memory_order_relaxed);
+            const uint64_t execute_ns = g_gpu_execute_ns.load(std::memory_order_relaxed);
+            const uint64_t queue_requests_delta = queue_requests - previous_gpu_queue_requests;
+            const uint64_t queue_wait_ns_delta = queue_wait_ns - previous_gpu_queue_wait_ns;
+            const uint64_t execute_ns_delta = execute_ns - previous_gpu_execute_ns;
+            cn_log(0, "[watchdog] GPU handoff: queued=%llu blocked_ms=%.1f execute_ms=%.1f avg_block_us=%.1f.",
+                   static_cast<unsigned long long>(queue_requests_delta),
+                   static_cast<double>(queue_wait_ns_delta) * 1e-6,
+                   static_cast<double>(execute_ns_delta) * 1e-6,
+                   queue_requests_delta ? static_cast<double>(queue_wait_ns_delta) /
+                       static_cast<double>(queue_requests_delta) * 1e-3 : 0.0);
+            previous_gpu_queue_requests = queue_requests;
+            previous_gpu_queue_wait_ns = queue_wait_ns;
+            previous_gpu_execute_ns = execute_ns;
 
             const bool same_guest_site =
                 last_address != 0 && last_address == previous_guest_address &&
