@@ -523,7 +523,7 @@ jobs:
       - name: Configure final executable link
         shell: powershell
         env:
-          MP7_STARTUP_TRACE: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostic_trace == true && 'ON' || 'OFF' }}
+          MP7_STARTUP_TRACE: ${{ github.event_name == 'pull_request' && 'ON' || github.event_name == 'workflow_dispatch' && inputs.diagnostic_trace == true && 'ON' || 'OFF' }}
         run: |
           Write-Host "MP7_STARTUP_TRACE=$env:MP7_STARTUP_TRACE"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DMP7_RECOMP_DIR=$env:GITHUB_WORKSPACE\mp7-gcrecomp-out" "-DMP7_EXTERNAL_GAME_OBJECTS_DIR=$env:GITHUB_WORKSPACE\prebuilt-game-objects" "-DSDL2_DIR=$env:SDL2_DIR" -DCMAKE_LINKER_TYPE=LLD "-DCMAKE_C_USING_LINKER_LLD=$env:LLVM_LINKER" "-DCMAKE_CXX_USING_LINKER_LLD=$env:LLVM_LINKER" -DCMAKE_C_USING_LINKER_MODE=TOOL -DCMAKE_CXX_USING_LINKER_MODE=TOOL "-DMP7_STARTUP_TRACE=$env:MP7_STARTUP_TRACE"
@@ -556,7 +556,7 @@ jobs:
       - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostic_trace == true && 'CruiseNavigator-path-parser-trace-windows' || 'CruiseNavigator-windows' }}
+          name: ${{ github.event_name == 'pull_request' && 'CruiseNavigator-context-restore-diagnostic-windows' || github.event_name == 'workflow_dispatch' && inputs.diagnostic_trace == true && 'CruiseNavigator-path-parser-trace-windows' || 'CruiseNavigator-windows' }}
           path: dist/
           if-no-files-found: error
           retention-days: 7
