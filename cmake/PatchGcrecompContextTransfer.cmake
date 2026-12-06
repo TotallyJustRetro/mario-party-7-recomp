@@ -5,12 +5,18 @@
 set(_mp7_context_header "${gcrecomp_SOURCE_DIR}/include/gcrecomp/runtime.h")
 set(_mp7_context_dispatch "${gcrecomp_SOURCE_DIR}/src/runtime/func_table.cpp")
 set(_mp7_context_threads "${gcrecomp_SOURCE_DIR}/src/os/threads.cpp")
+set(_mp7_context_ai "${gcrecomp_SOURCE_DIR}/src/os/ai_funcs.cpp")
+set(_mp7_context_dvd "${gcrecomp_SOURCE_DIR}/src/os/dvd_funcs.cpp")
+set(_mp7_context_dsp "${gcrecomp_SOURCE_DIR}/src/os/dsp_interface.cpp")
 set(_mp7_context_guest_source "${MP7_RECOMP_DIR}/recomp_0000.cpp")
 
 foreach(_path IN ITEMS
     "${_mp7_context_header}"
     "${_mp7_context_dispatch}"
     "${_mp7_context_threads}"
+    "${_mp7_context_ai}"
+    "${_mp7_context_dvd}"
+    "${_mp7_context_dsp}"
     "${_mp7_context_guest_source}")
     if(NOT EXISTS "${_path}")
         message(FATAL_ERROR "Cannot install MP7 context-transfer support: missing ${_path}")
@@ -96,25 +102,143 @@ bool runtime_init() {]=])
     file(WRITE "${_mp7_context_dispatch}" "${_mp7_context_dispatch_source}")
 endif()
 
-# Guest threads and interrupt handlers are separate native entry boundaries.
-# Catching the transfer here lets them resume without unwinding into the host
-# thread's scheduler bookkeeping.
+# The scheduler's interrupt handler runs on a copy of the interrupted PPCContext.
+# Let a non-local restore unwind to the owning guest thread, but first commit
+# the restored registers to that thread and restore the host scheduler's lock
+# and interrupt bookkeeping. The handler itself is not a root dispatcher.
 file(READ "${_mp7_context_threads}" _mp7_context_threads_source)
 if(NOT _mp7_context_threads_source MATCHES "MP7_CONTEXT_TRANSFER_ROOTS")
-    set(_mp7_context_irq_needle "if (handler) g_func_table.call(handler, &c, mem);")
-    set(_mp7_context_thread_needle "g_func_table.call(t->func, &c, mem);")
+    set(_mp7_context_irq_needle [=[
+    before();
+    if (handler) g_func_table.call(handler, &c, mem);
+    after(&c);
+    lk.lock();]=])
     string(FIND "${_mp7_context_threads_source}" "${_mp7_context_irq_needle}" _mp7_context_irq_pos)
+    set(_mp7_context_thread_needle "g_func_table.call(t->func, &c, mem);")
     string(FIND "${_mp7_context_threads_source}" "${_mp7_context_thread_needle}" _mp7_context_thread_pos)
     if(_mp7_context_irq_pos EQUAL -1 OR _mp7_context_thread_pos EQUAL -1)
         message(FATAL_ERROR "Cannot install MP7 context-transfer roots: scheduler dispatch call sites not found.")
     endif()
-    string(REPLACE "${_mp7_context_irq_needle}"
-        "if (handler) run_guest_context(handler, &c, mem); // MP7_CONTEXT_TRANSFER_ROOTS"
+    set(_mp7_context_irq_replacement [=[
+    try {
+        before();
+        if (handler) g_func_table.call(handler, &c, mem);
+        after(&c);
+    } catch (const GuestContextTransfer&) {
+        // The interrupt used a private PPCContext copy. Commit the restored
+        // registers to the interrupted guest thread before unwinding outward.
+        if (self->ctx) *self->ctx = c;
+        lk.lock();
+        t_int_enabled = saved;
+        --s.irq_depth;
+        throw;
+    }
+    lk.lock(); // MP7_CONTEXT_TRANSFER_ROOTS]=])
+    string(REPLACE "${_mp7_context_irq_needle}" "${_mp7_context_irq_replacement}"
         _mp7_context_threads_source "${_mp7_context_threads_source}")
     string(REPLACE "${_mp7_context_thread_needle}"
         "run_guest_context(t->func, &c, mem);"
         _mp7_context_threads_source "${_mp7_context_threads_source}")
     file(WRITE "${_mp7_context_threads}" "${_mp7_context_threads_source}")
+endif()
+
+# AI callbacks temporarily mask guest interrupts. On a context transfer,
+# restore that host-side state but leave the PPCContext registers untouched so
+# the owning guest-thread dispatcher can resume the saved continuation.
+file(READ "${_mp7_context_ai}" _mp7_context_ai_source)
+if(NOT _mp7_context_ai_source MATCHES "MP7_CONTEXT_TRANSFER_AI_CALLBACK")
+    set(_mp7_context_ai_call_needle "    g_func_table.call(g_ai.callback, g_ai.ctx, g_ai.mem);")
+    string(FIND "${_mp7_context_ai_source}" "${_mp7_context_ai_call_needle}" _mp7_context_ai_call_pos)
+    set(_mp7_context_ai_poll_needle "    g_ai.ai->poll();")
+    string(FIND "${_mp7_context_ai_source}" "${_mp7_context_ai_poll_needle}" _mp7_context_ai_poll_pos)
+    if(_mp7_context_ai_call_pos EQUAL -1 OR _mp7_context_ai_poll_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install MP7 context-transfer cleanup in AI callbacks.")
+    endif()
+    set(_mp7_context_ai_call_replacement [=[
+    try {
+        g_func_table.call(g_ai.callback, g_ai.ctx, g_ai.mem);
+    } catch (const GuestContextTransfer&) {
+        sched::interrupts_exchange(was_enabled);
+        throw;
+    } // MP7_CONTEXT_TRANSFER_AI_CALLBACK]=])
+    string(REPLACE "${_mp7_context_ai_call_needle}" "${_mp7_context_ai_call_replacement}"
+        _mp7_context_ai_source "${_mp7_context_ai_source}")
+    set(_mp7_context_ai_poll_replacement [=[
+    try {
+        g_ai.ai->poll();
+    } catch (const GuestContextTransfer&) {
+        g_ai.in_poll = false;
+        g_ai.ctx = nullptr;
+        throw;
+    }
+    g_ai.in_poll = false; // MP7_CONTEXT_TRANSFER_AI_POLL]=])
+    string(REPLACE "${_mp7_context_ai_poll_needle}" "${_mp7_context_ai_poll_replacement}"
+        _mp7_context_ai_source "${_mp7_context_ai_source}")
+    file(WRITE "${_mp7_context_ai}" "${_mp7_context_ai_source}")
+endif()
+
+# The DVD callback queue is a re-entry guard. Clear it before propagating a
+# non-local restore to the owning guest thread; do not restore the stale
+# pre-callback register snapshot on that path.
+file(READ "${_mp7_context_dvd}" _mp7_context_dvd_source)
+if(NOT _mp7_context_dvd_source MATCHES "MP7_CONTEXT_TRANSFER_DVD_CALLBACK")
+    set(_mp7_context_dvd_needle [=[
+        g_func_table.call(p.callback, ctx, mem);
+        *ctx = saved;]=])
+    string(FIND "${_mp7_context_dvd_source}" "${_mp7_context_dvd_needle}" _mp7_context_dvd_pos)
+    if(_mp7_context_dvd_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install MP7 context-transfer cleanup in DVD callbacks.")
+    endif()
+    set(_mp7_context_dvd_replacement [=[
+        try {
+            g_func_table.call(p.callback, ctx, mem);
+        } catch (const GuestContextTransfer&) {
+            running = false;
+            throw;
+        } // MP7_CONTEXT_TRANSFER_DVD_CALLBACK
+        *ctx = saved;]=])
+    string(REPLACE "${_mp7_context_dvd_needle}" "${_mp7_context_dvd_replacement}"
+        _mp7_context_dvd_source "${_mp7_context_dvd_source}")
+    file(WRITE "${_mp7_context_dvd}" "${_mp7_context_dvd_source}")
+endif()
+
+# DSP callbacks run with interrupts masked and a re-entry guard. Restore those
+# host-side controls before allowing the transfer to reach the guest root.
+file(READ "${_mp7_context_dsp}" _mp7_context_dsp_source)
+if(NOT _mp7_context_dsp_source MATCHES "MP7_CONTEXT_TRANSFER_DSP_CALLBACK")
+    set(_mp7_context_dsp_call_needle "    g_func_table.call(handler, ctx, mem);")
+    set(_mp7_context_dsp_poll_needle [=[
+    g_in_dsp_handler = true;
+    if (g_dsp.aram_interrupt_pending()) deliver(kOsIntrDspAram, ctx, mem);
+    if (g_dsp.dsp_interrupt_pending()) deliver(kOsIntrDspDsp, ctx, mem);
+    g_in_dsp_handler = false;]=])
+    string(FIND "${_mp7_context_dsp_source}" "${_mp7_context_dsp_call_needle}" _mp7_context_dsp_call_pos)
+    string(FIND "${_mp7_context_dsp_source}" "${_mp7_context_dsp_poll_needle}" _mp7_context_dsp_poll_pos)
+    if(_mp7_context_dsp_call_pos EQUAL -1 OR _mp7_context_dsp_poll_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install MP7 context-transfer cleanup in DSP callbacks.")
+    endif()
+    set(_mp7_context_dsp_call_replacement [=[
+    try {
+        g_func_table.call(handler, ctx, mem);
+    } catch (const GuestContextTransfer&) {
+        sched::interrupts_exchange(was_enabled);
+        throw;
+    } // MP7_CONTEXT_TRANSFER_DSP_CALLBACK]=])
+    string(REPLACE "${_mp7_context_dsp_call_needle}" "${_mp7_context_dsp_call_replacement}"
+        _mp7_context_dsp_source "${_mp7_context_dsp_source}")
+    set(_mp7_context_dsp_poll_replacement [=[
+    g_in_dsp_handler = true;
+    try {
+        if (g_dsp.aram_interrupt_pending()) deliver(kOsIntrDspAram, ctx, mem);
+        if (g_dsp.dsp_interrupt_pending()) deliver(kOsIntrDspDsp, ctx, mem);
+    } catch (const GuestContextTransfer&) {
+        g_in_dsp_handler = false;
+        throw;
+    }
+    g_in_dsp_handler = false; // MP7_CONTEXT_TRANSFER_DSP_CALLBACK]=])
+    string(REPLACE "${_mp7_context_dsp_poll_needle}" "${_mp7_context_dsp_poll_replacement}"
+        _mp7_context_dsp_source "${_mp7_context_dsp_source}")
+    file(WRITE "${_mp7_context_dsp}" "${_mp7_context_dsp_source}")
 endif()
 
 # The generated helper's bclr is specifically a saved-context restore. Replace
