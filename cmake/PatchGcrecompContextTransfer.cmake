@@ -366,6 +366,63 @@ endif()
 set(MP7_CONTEXT_LOCAL_RESUME_SOURCE "${_mp7_local_context_source}")
 message(STATUS "MP7 local context continuation support installed in ${_mp7_local_context_source}.")
 
+# The worker-thread context helper fn_8000e7e4 also restores a saved PPC
+# continuation after calling fn_8000b72c. In this observed GP7E01 path that
+# continuation is 0x8000E830, inside the same generated C++ function. Catch it
+# locally so run_guest_context() does not mistake the mid-function address for
+# a top-level function entry and return from the guest root.
+set(_mp7_worker_context_source "${MP7_RECOMP_DIR}/recomp_0000.cpp")
+if(NOT EXISTS "${_mp7_worker_context_source}")
+    message(FATAL_ERROR "Cannot install MP7 worker continuation: recomp_0000.cpp was not found.")
+endif()
+file(READ "${_mp7_worker_context_source}" _mp7_worker_context_text)
+if(NOT _mp7_worker_context_text MATCHES "MP7_LOCAL_CONTEXT_RESUME_8000E830")
+    set(_mp7_worker_context_signature "void fn_8000e7e4(PPCContext* ctx, Memory* mem) {")
+    string(FIND "${_mp7_worker_context_text}" "${_mp7_worker_context_signature}" _mp7_worker_fn_start)
+    if(_mp7_worker_fn_start EQUAL -1)
+        message(FATAL_ERROR "Cannot install MP7 worker continuation: fn_8000e7e4 was not found.")
+    endif()
+    string(SUBSTRING "${_mp7_worker_context_text}" ${_mp7_worker_fn_start} -1 _mp7_worker_fn_tail)
+    string(REGEX MATCH "\\r?\\n}([ \\t\\r\\n]*)\\r?\\n[ \\t]*// ---- (fn|func)_[A-Za-z0-9_]+" _mp7_worker_fn_end_match
+        "${_mp7_worker_fn_tail}")
+    if(NOT _mp7_worker_fn_end_match)
+        message(FATAL_ERROR "Cannot bound fn_8000e7e4 while installing its local context continuation.")
+    endif()
+    string(FIND "${_mp7_worker_fn_tail}" "${_mp7_worker_fn_end_match}" _mp7_worker_fn_end)
+    string(REGEX MATCH "^\\r?\\n}" _mp7_worker_fn_close "${_mp7_worker_fn_end_match}")
+    string(LENGTH "${_mp7_worker_fn_close}" _mp7_worker_fn_close_len)
+    math(EXPR _mp7_worker_fn_block_len "${_mp7_worker_fn_end} + ${_mp7_worker_fn_close_len}")
+    string(SUBSTRING "${_mp7_worker_context_text}" 0 ${_mp7_worker_fn_start} _mp7_worker_prefix)
+    string(SUBSTRING "${_mp7_worker_context_text}" ${_mp7_worker_fn_start} ${_mp7_worker_fn_block_len} _mp7_worker_fn_block)
+    math(EXPR _mp7_worker_fn_suffix_start "${_mp7_worker_fn_start} + ${_mp7_worker_fn_block_len}")
+    string(SUBSTRING "${_mp7_worker_context_text}" ${_mp7_worker_fn_suffix_start} -1 _mp7_worker_suffix)
+
+    set(_mp7_worker_resume_needle [=[
+    // 0x8000E82C: bl
+    ctx->lr = 0x8000E830u; fn_8000b72c(ctx, mem); // bl]=])
+    string(FIND "${_mp7_worker_fn_block}" "${_mp7_worker_resume_needle}" _mp7_worker_resume_pos)
+    if(_mp7_worker_resume_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install MP7 worker continuation: call at 0x8000E82C was not found.")
+    endif()
+    set(_mp7_worker_resume_replacement [=[
+    // 0x8000E82C: bl
+    try {
+        ctx->lr = 0x8000E830u; fn_8000b72c(ctx, mem); // bl
+    } catch (const gcrecomp::GuestContextTransfer& transfer) {
+        if (transfer.target == 0x8000E830u) {
+            goto label_8000E830;
+        }
+        throw;
+    }
+label_8000E830: // MP7_LOCAL_CONTEXT_RESUME_8000E830
+    // 0x8000E830: cmpwi]=])
+    string(REPLACE "${_mp7_worker_resume_needle}" "${_mp7_worker_resume_replacement}"
+        _mp7_worker_fn_block "${_mp7_worker_fn_block}")
+    set(_mp7_worker_context_text "${_mp7_worker_prefix}${_mp7_worker_fn_block}${_mp7_worker_suffix}")
+    file(WRITE "${_mp7_worker_context_source}" "${_mp7_worker_context_text}")
+endif()
+
+
 # The restored PC values are LR continuations inside existing functions,
 # not function entries. Give those PCs explicit table entries that reconstruct
 # the original guest call chain while retaining the saved PPC stack/registers.
