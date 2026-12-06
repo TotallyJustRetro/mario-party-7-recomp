@@ -619,9 +619,19 @@ if(NOT _mp7_resume_registry_text MATCHES "MP7_CONTEXT_RESUME_TRAMPOLINES")
     set(_registry_replacement [=[
     table.register_func(0x8000E8F4, mp7::fn_8000e8f4);
     // MP7_CONTEXT_RESUME_TRAMPOLINES
+    table.register_func(0x8000E830, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x8000E830u;
+        mp7::fn_8000e7e4(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });
     table.register_func(0x8000E920, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
         ctx->pc = 0x8000E920u;
         mp7::fn_8000e8f4(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    });
+    table.register_func(0x8003C3E8, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = 0x8003C3E8u;
+        mp7::fn_8003c3a4(ctx, mem);
         throw gcrecomp::GuestContextTransfer{ctx->lr};
     });
     table.register_func(0x80005AB4, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
@@ -642,7 +652,7 @@ if(NOT _mp7_resume_registry_text MATCHES "MP7_CONTEXT_RESUME_TRAMPOLINES")
     file(WRITE "${_mp7_resume_registry}" "${_mp7_resume_registry_text}")
 endif()
 
-message(STATUS "MP7 continuation trampolines installed for 0x8000E920, 0x80005AB4, and 0x800032AC.")
+message(STATUS "MP7 continuation trampolines installed for 0x8000E830, 0x8000E920, 0x8003C3E8, 0x80005AB4, and 0x800032AC.")
 
 set(MP7_CONTEXT_TRANSFER_SOURCE "${_mp7_context_guest_source}")
 message(STATUS "MP7 guest context-transfer support installed.")
