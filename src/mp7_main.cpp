@@ -299,6 +299,112 @@ bool load_dol_into_guest_memory(const DiscBootInfo& disc, Memory& mem,
     return true;
 }
 
+
+#pragma pack(push, 1)
+struct CruiseNavigatorRamDumpHeader {
+    char magic[8];
+    uint32_t version;
+    uint32_t header_size;
+    uint32_t ram_base;
+    uint32_t ram_size;
+    uint32_t hw_regs_size;
+    uint32_t context_size;
+    uint32_t guest_entry_point;
+    uint32_t last_dispatch_address;
+    uint32_t last_dispatch_lr;
+    uint64_t dispatch_count;
+    uint64_t context_offset;
+    uint64_t ram_offset;
+    uint64_t hw_regs_offset;
+    uint64_t total_size;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(CruiseNavigatorRamDumpHeader) == 76,
+              "Cruise Navigator RAM dump header layout changed.");
+
+bool write_guest_ram_dump(const PPCContext& context, const Memory& memory,
+                          uint32_t guest_entry_point, uint64_t dispatch_count,
+                          uint32_t last_dispatch_address, uint32_t last_dispatch_lr,
+                          std::string& saved_path, std::string& error) {
+    const char* configured_path = std::getenv("GCN_RAM_DUMP");
+    if (configured_path && configured_path[0]) {
+        saved_path = configured_path;
+    } else {
+        char log_path[2048] = {};
+        if (launcher_get_diagnostic_log_path(log_path, static_cast<int>(sizeof(log_path)))) {
+            saved_path = log_path;
+            const size_t slash = saved_path.find_last_of("/\\");
+            if (slash != std::string::npos) {
+                saved_path.resize(slash + 1);
+                saved_path += "ramdump.bin";
+            } else {
+                saved_path = "ramdump.bin";
+            }
+        } else {
+            saved_path = "ramdump.bin";
+        }
+    }
+
+    if (!memory.ram || memory.ram_size == 0) {
+        error = "The emulated GameCube RAM buffer is unavailable.";
+        return false;
+    }
+
+    const std::filesystem::path output_path(saved_path);
+    const std::filesystem::path parent = output_path.parent_path();
+    if (!parent.empty()) {
+        std::error_code directory_error;
+        std::filesystem::create_directories(parent, directory_error);
+        if (directory_error && !std::filesystem::is_directory(parent)) {
+            error = "Could not create the RAM dump directory: " + directory_error.message();
+            return false;
+        }
+    }
+
+    CruiseNavigatorRamDumpHeader header{};
+    std::memcpy(header.magic, "CNMP7RAM", sizeof(header.magic));
+    header.version = 1;
+    header.header_size = sizeof(header);
+    header.ram_base = Memory::MAIN_RAM_BASE;
+    header.ram_size = memory.ram_size;
+    header.hw_regs_size = sizeof(memory.hw_regs);
+    header.context_size = sizeof(context);
+    header.guest_entry_point = guest_entry_point;
+    header.last_dispatch_address = last_dispatch_address;
+    header.last_dispatch_lr = last_dispatch_lr;
+    header.dispatch_count = dispatch_count;
+    header.context_offset = sizeof(header);
+    header.ram_offset = header.context_offset + sizeof(context);
+    header.hw_regs_offset = header.ram_offset + memory.ram_size;
+    header.total_size = header.hw_regs_offset + sizeof(memory.hw_regs);
+
+    std::ofstream dump(output_path, std::ios::binary | std::ios::trunc);
+    if (!dump) {
+        error = "Could not open the RAM dump path for writing: " + saved_path;
+        return false;
+    }
+
+    dump.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    dump.write(reinterpret_cast<const char*>(&context), sizeof(context));
+    dump.write(reinterpret_cast<const char*>(memory.ram),
+               static_cast<std::streamsize>(memory.ram_size));
+    dump.write(reinterpret_cast<const char*>(memory.hw_regs), sizeof(memory.hw_regs));
+    dump.flush();
+    if (!dump) {
+        error = "A write failed while saving the RAM dump: " + saved_path;
+        dump.close();
+        return false;
+    }
+    dump.close();
+    if (!dump) {
+        error = "The RAM dump could not be finalized: " + saved_path;
+        return false;
+    }
+
+    return true;
+}
+
 void show_error(const char* title, const std::string& message) {
     cn_log_fatal(message.c_str());
 #ifdef _WIN32
@@ -652,16 +758,41 @@ int main(int argc, char** argv) {
     pump_gpu_dispatch_queue();
 
     guest_thread.join();
+    uint32_t dump_last_address = 0;
+    uint32_t dump_last_lr = 0;
+    const uint64_t dump_dispatch_count = last_dispatch(&dump_last_address, &dump_last_lr);
+    std::string ram_dump_path;
+    std::string ram_dump_error;
+    const bool ram_dump_saved = write_guest_ram_dump(
+        g_ctx, g_mem, dol_entry_point, dump_dispatch_count,
+        dump_last_address, dump_last_lr, ram_dump_path, ram_dump_error);
+    if (ram_dump_saved) {
+        const uint64_t dump_size = sizeof(CruiseNavigatorRamDumpHeader) +
+                                   sizeof(g_ctx) + g_mem.ram_size + sizeof(g_mem.hw_regs);
+        cn_log(0, "[diag] RAM dump saved: %s (%llu bytes).",
+               ram_dump_path.c_str(), static_cast<unsigned long long>(dump_size));
+    } else {
+        cn_log(2, "[diag] RAM dump FAILED: %s",
+               ram_dump_error.empty() ? "unknown write error" : ram_dump_error.c_str());
+    }
     cn_log(2, "The guest entry point returned unexpectedly; shutting down.");
 #ifdef _WIN32
     char diagnostic_log[2048] = {};
     launcher_get_diagnostic_log_path(diagnostic_log, static_cast<int>(sizeof(diagnostic_log)));
+    char dump_status[2048] = {};
+    if (ram_dump_saved) {
+        std::snprintf(dump_status, sizeof(dump_status), "Saved to:\n%s", ram_dump_path.c_str());
+    } else {
+        std::snprintf(dump_status, sizeof(dump_status), "FAILED:\n%s",
+                      ram_dump_error.empty() ? "Unknown write error" : ram_dump_error.c_str());
+    }
     char stopped_message[4096] = {};
     std::snprintf(stopped_message, sizeof(stopped_message),
                   "Mario Party 7 stopped because its guest entry point returned unexpectedly.\n\n"
                   "This usually means the guest startup did not reach its normal game loop.\n\n"
-                  "Diagnostic log:\n%s",
-                  diagnostic_log[0] ? diagnostic_log : "runtime.log (location unavailable)");
+                  "Diagnostic log:\n%s\n\nRAM dump:\n%s",
+                  diagnostic_log[0] ? diagnostic_log : "runtime.log (location unavailable)",
+                  dump_status);
     MessageBoxA(nullptr, stopped_message, "Cruise Navigator - Game Stopped",
                 MB_OK | MB_ICONWARNING | MB_SYSTEMMODAL);
 #endif
