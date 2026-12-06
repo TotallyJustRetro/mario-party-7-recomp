@@ -51,6 +51,8 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompMP7Scheduler.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompDI.cmake")
 # Emulate the AI streaming clock/sample counter used by MP7 startup.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompAI.cmake")
+# Capture coherent guest/scheduler/device state after a watchdog stall request.
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompStallDiagnostics.cmake")
 
 # SDL2 remains the launcher's configuration UI dependency. The game renderer
 # is gcrecomp_gp, which uses SDL3 and is enabled only for the final link build.
