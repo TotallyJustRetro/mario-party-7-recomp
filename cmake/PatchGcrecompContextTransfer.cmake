@@ -1,3 +1,4 @@
+# Crash5 follow-up: lookup is extended to the latest REL continuation addresses in the linker workflow.
 # MP7 uses OSLoadContext-style operations that restore a saved guest LR and
 # branch to it. A normal generated C++ return cannot represent that non-local
 # PowerPC control transfer, so unwind to a guest-dispatch boundary and resume
