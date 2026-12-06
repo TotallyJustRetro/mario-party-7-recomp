@@ -994,7 +994,7 @@ endif()
 
 if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_LABEL_900026E8")
     set(_mp7_bootmp7_rel_label_26e8_needle "    // 0x900026E8:")
-    set(_mp7_bootmp7_rel_label_26e8_replacement "    mp7_resume_label_900026E8: // MP7_BOOTMP7_RESUME_LABEL_900026E8\\n    // 0x900026E8:")
+    set(_mp7_bootmp7_rel_label_26e8_replacement "    mp7_resume_label_900026E8: // MP7_BOOTMP7_RESUME_LABEL_900026E8\n    // 0x900026E8:")
     string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_label_26e8_needle}" _mp7_bootmp7_rel_label_26e8_pos)
     if(_mp7_bootmp7_rel_label_26e8_pos EQUAL -1)
         message(FATAL_ERROR "Cannot find the 0x900026E8 continuation instruction in bootmp7Dll.")
