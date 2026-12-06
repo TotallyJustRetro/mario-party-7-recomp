@@ -429,7 +429,7 @@ if(MP7_EXTERNAL_GAME_OBJECTS_DIR)
         endif()
     endforeach()
     if(NOT _mp7_worker_wait_resume_source_already_built)
-        string(REPLACE "." "\\\\." _mp7_worker_wait_resume_object_regex
+        string(REPLACE "." "\\." _mp7_worker_wait_resume_object_regex
             "${_mp7_worker_wait_resume_source_name}.obj")
         list(FILTER MP7_GAME_OBJECTS EXCLUDE REGEX "${_mp7_worker_wait_resume_object_regex}$")
         add_library(mp7_worker_wait_resume OBJECT
