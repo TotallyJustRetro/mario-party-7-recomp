@@ -66,7 +66,6 @@ jobs:
             }
           }
 
-          ' | Out-Null
           '' | Add-Content -LiteralPath $result
           '===== FULL FUNCTIONS CONTAINING -27624 / -27620 REFERENCES =====' | Add-Content -LiteralPath $result
           foreach ($name in ($functionBodies.Keys | Sort-Object)) {
@@ -76,7 +75,6 @@ jobs:
             for ($i = $entry.Start; $i -lt $entry.End; $i++) { ('{0}: {1}' -f ($i + 1), $entry.Lines[$i]) | Add-Content -LiteralPath $result }
           }
 
-          ' | Out-Null
           '' | Add-Content -LiteralPath $result
           '===== DIRECT CALL REFERENCES TO MATCHED FUNCTIONS =====' | Add-Content -LiteralPath $result
           foreach ($name in ($functionBodies.Keys | Sort-Object)) {
@@ -87,7 +85,6 @@ jobs:
             if ($hits.Count -eq 0) { 'No direct call reference found.' | Add-Content -LiteralPath $result }
           }
 
-          ' | Out-Null
           '' | Add-Content -LiteralPath $result
           '===== QUEUE WAIT / WAKE HELPER IMPLEMENTATIONS =====' | Add-Content -LiteralPath $result
           foreach ($name in @('fn_800a5c10', 'fn_800a5cfc')) {
