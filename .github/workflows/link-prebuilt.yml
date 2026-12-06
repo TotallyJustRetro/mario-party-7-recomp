@@ -144,19 +144,14 @@ jobs:
           # sec1=0xF028, sec2=4, sec3=4, sec4=0x528, sec5=0x407B1, sec6=0x12A.
           $relRegistrationFiles = @(Get-ChildItem -LiteralPath $generated -Recurse -File -Filter "rel_*_register.cpp")
           "REL registration files: $($relRegistrationFiles.Count)" | Add-Content -LiteralPath $result
-          $signatureNeedles = @("0x0000F028", "0x000407B1", "0x00000528", "0x0000012A")
-          $signatureDecimalNeedles = @("61480", "264113", "1320", "298")
+          $signatureNeedles = @("0xF028", "0x407B1", "0x528", "0x12A")
           foreach ($file in $relRegistrationFiles) {
             $sourceText = Get-Content -LiteralPath $file.FullName -Raw
             $allHex = $true
             foreach ($needle in $signatureNeedles) {
               if ($sourceText.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $allHex = $false; break }
             }
-            $allDecimal = $true
-            foreach ($needle in $signatureDecimalNeedles) {
-              if ($sourceText -notmatch ("(?<![0-9])" + $needle + "(?![0-9])")) { $allDecimal = $false; break }
-            }
-            if ($allHex -or $allDecimal) {
+            if ($allHex -and $sourceText -match '(?i)19u' -and $sourceText -match '(?i)3u') {
               "" | Add-Content -LiteralPath $result
               "===== POSSIBLE CRASH8 MODULE SIGNATURE: $($file.FullName) =====" | Add-Content -LiteralPath $result
               Get-Content -LiteralPath $file.FullName | Add-Content -LiteralPath $result
