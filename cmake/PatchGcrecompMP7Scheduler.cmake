@@ -42,8 +42,9 @@ if(NOT _mp7_sched_impl_source MATCHES "MP7_HLE_OS_RESCHEDULE_IMPL")
 void os_reschedule(PPCContext* ctx, Memory* mem) {
     // MP7_HLE_OS_RESCHEDULE_IMPL: use the same host scheduler as OSResumeThread,
     // OSSleepThread, OSYieldThread, and the other public thread HLEs.
-    static std::atomic<unsigned> audit_count{0};
     Op op(ctx, mem);
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
+    static std::atomic<unsigned> audit_count{0};
     State& s = S();
     if (audit_count.fetch_add(1, std::memory_order_relaxed) < 64) {
         std::fprintf(stderr,
@@ -53,6 +54,7 @@ void os_reschedule(PPCContext* ctx, Memory* mem) {
                      ctx->r[1], ctx->r[13], ctx->lr);
         std::fflush(stderr);
     }
+#endif
     reschedule(op.lk);
 }
 
@@ -112,7 +114,9 @@ if(NOT _mp7_select_impl_source MATCHES "MP7_HLE_SELECT_THREAD_IMPL")
     set(_mp7_select_impl_replacement [=[
 void os_select_thread(PPCContext* ctx, Memory* mem) {
     // MP7_HLE_SELECT_THREAD_IMPL: mirror the SDK's thread state into the host scheduler.
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
     static std::atomic<unsigned> audit_count{0};
+#endif
     Op op(ctx, mem);
     State& s = S();
 
@@ -159,6 +163,7 @@ void os_select_thread(PPCContext* ctx, Memory* mem) {
     const bool yield = ctx->r[3] != 0;
     if (yield && s.cur && !s.cur->waiting) s.cur->seq = s.next_seq++;
 
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
     // Capture the caller's saved LR at the three observed SDK SelectThread sites.
     // These offsets match the respective PPC stack frames (5A78 uses 40 bytes;
     // 5CDC/5DE0 use 24 bytes). This identifies the guest caller after the
@@ -173,6 +178,9 @@ void os_select_thread(PPCContext* ctx, Memory* mem) {
         if (mem->translate(ctx->r[1])) caller_sp = mem->read32(ctx->r[1]);
     }
 
+#endif
+
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
     if (audit_count.fetch_add(1, std::memory_order_relaxed) < 64) {
         std::fprintf(stderr,
                      "[MP7 scheduler HLE] SelectThread yield=%u current=0x%08X "
@@ -186,6 +194,7 @@ void os_select_thread(PPCContext* ctx, Memory* mem) {
                      caller_lr, caller_sp);
         std::fflush(stderr);
     }
+#endif
     reschedule(op.lk);
 }
 
@@ -235,10 +244,10 @@ void sleep_on(Lock& lk, uint32_t queue) {
 ]=])
     set(_mp7_sleep_new [=[
 void sleep_on(Lock& lk, uint32_t queue) {
-    // MP7_QUEUE_SLEEP_WAKE_TRACE: observe guest thread waits without changing
-    // the queue contents or scheduler decisions.
-    static std::atomic<unsigned> audit_count{0};
     State& s = S();
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
+    // MP7_QUEUE_SLEEP_WAKE_TRACE: verbose observation only; queue semantics remain below.
+    static std::atomic<unsigned> audit_count{0};
     const unsigned audit_index = audit_count.fetch_add(1, std::memory_order_relaxed);
     const bool audit = audit_index < 128;
     const uint32_t current = s.cur ? s.cur->addr : 0;
@@ -251,8 +260,10 @@ void sleep_on(Lock& lk, uint32_t queue) {
                      t_int_enabled ? 1u : 0u, s.irq_depth, s.scheduler_disabled);
         std::fflush(stderr);
     }
+#endif
     s.cur->waiting = true;
     tq_enqueue(s.mem, queue, s.cur->addr);
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
     if (audit) {
         std::fprintf(stderr,
                      "[MP7 queue sleep] queued queue=0x%08X thread=0x%08X "
@@ -260,7 +271,9 @@ void sleep_on(Lock& lk, uint32_t queue) {
                      queue, current, s.mem->read32(queue), s.mem->read32(queue + 4));
         std::fflush(stderr);
     }
+#endif
     reschedule(lk);
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
     if (audit) {
         std::fprintf(stderr,
                      "[MP7 queue sleep] resumed queue=0x%08X thread=0x%08X "
@@ -269,6 +282,7 @@ void sleep_on(Lock& lk, uint32_t queue) {
                      s.mem->read32(queue + 4), t_int_enabled ? 1u : 0u);
         std::fflush(stderr);
     }
+#endif
 }
 ]=])
     string(FIND "${_mp7_queue_trace_source}" "${_mp7_sleep_old}" _mp7_sleep_pos)
@@ -291,9 +305,10 @@ void wake_all(uint32_t queue) {
 ]=])
     set(_mp7_wake_new [=[
 void wake_all(uint32_t queue) {
-    // MP7_QUEUE_WAKE_TRACE: record who is signalled on each guest wait queue.
-    static std::atomic<unsigned> audit_count{0};
     State& s = S();
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
+    // MP7_QUEUE_WAKE_TRACE: verbose observation only; queue semantics remain below.
+    static std::atomic<unsigned> audit_count{0};
     const unsigned audit_index = audit_count.fetch_add(1, std::memory_order_relaxed);
     const bool audit = audit_index < 256;
     const uint32_t head_before = s.mem->read32(queue);
@@ -305,7 +320,9 @@ void wake_all(uint32_t queue) {
                      queue, head_before, tail_before);
         std::fflush(stderr);
     }
+#endif
     while (uint32_t a = s.mem->read32(queue)) {
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
         if (audit) {
             std::fprintf(stderr,
                          "[MP7 queue wake] signal queue=0x%08X thread=0x%08X "
@@ -313,12 +330,16 @@ void wake_all(uint32_t queue) {
                          queue, a, find(a) ? 1u : 0u);
             std::fflush(stderr);
         }
+#endif
         tq_remove(s.mem, queue, a);
         if (GThread* t = find(a)) {
             make_ready(*t);
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
             ++woken;
+#endif
         }
     }
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
     if (audit) {
         std::fprintf(stderr,
                      "[MP7 queue wake] end queue=0x%08X woken=%u "
@@ -326,6 +347,7 @@ void wake_all(uint32_t queue) {
                      queue, woken, s.mem->read32(queue), s.mem->read32(queue + 4));
         std::fflush(stderr);
     }
+#endif
 }
 ]=])
     string(FIND "${_mp7_queue_trace_source}" "${_mp7_wake_old}" _mp7_wake_pos)

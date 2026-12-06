@@ -77,13 +77,14 @@ if(NOT _mp7_context_dispatch_source MATCHES "MP7_RUN_GUEST_CONTEXT_IMPL")
     set(_mp7_context_impl_replacement [=[
 /* MP7_RUN_GUEST_CONTEXT_IMPL: resume non-local PPC context transfers safely. */
 void run_guest_context(uint32_t guest_address, PPCContext* ctx, Memory* mem) {
-    static std::atomic<unsigned> transfer_log_count{0};
     while (guest_address != 0) {
         try {
             g_func_table.call(guest_address, ctx, mem);
             return;
         } catch (const GuestContextTransfer& transfer) {
             guest_address = transfer.target;
+#ifdef MP7_ENABLE_VERBOSE_DIAGNOSTICS
+            static std::atomic<unsigned> transfer_log_count{0};
             const unsigned log_index =
                 transfer_log_count.fetch_add(1, std::memory_order_relaxed);
             if (log_index < 64) {
@@ -93,6 +94,7 @@ void run_guest_context(uint32_t guest_address, PPCContext* ctx, Memory* mem) {
                              guest_address, ctx->r[1], ctx->lr);
                 std::fflush(stderr);
             }
+#endif
         }
     }
 }

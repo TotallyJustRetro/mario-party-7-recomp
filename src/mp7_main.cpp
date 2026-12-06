@@ -23,6 +23,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <cstdio>
 #include <cstdlib>
@@ -453,7 +454,9 @@ struct GpuDispatchRequest {
     uint64_t value = 0;
     uint32_t address = 0;
     uint32_t length = 0;
-    std::atomic<bool> completed{false};
+    std::mutex completion_mutex;
+    std::condition_variable completion_cv;
+    bool completed = false;
 };
 
 std::mutex g_gpu_dispatch_mutex;
@@ -501,15 +504,8 @@ void dispatch_gpu_request(const std::shared_ptr<GpuDispatchRequest>& request) {
 
     const auto wait_started = std::chrono::steady_clock::now();
     g_gpu_queue_request_count.fetch_add(1, std::memory_order_relaxed);
-    // The render thread is polling this queue continuously. A short spin avoids
-    // a Windows condition-variable sleep/wake round trip for every tiny GX write;
-    // the atomic wait remains the fallback if the renderer is genuinely busy.
-    for (unsigned spin = 0; spin < 4096; ++spin) {
-        if (request->completed.load(std::memory_order_acquire)) break;
-        YieldProcessor();
-    }
-    if (!request->completed.load(std::memory_order_acquire))
-        request->completed.wait(false, std::memory_order_acquire);
+    std::unique_lock<std::mutex> lock(request->completion_mutex);
+    request->completion_cv.wait(lock, [&request] { return request->completed; });
     const auto wait_elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - wait_started).count();
     g_gpu_queue_wait_ns.fetch_add(static_cast<uint64_t>(wait_elapsed), std::memory_order_relaxed);
@@ -570,8 +566,11 @@ void pump_gpu_dispatch_queue() {
         }
 
         execute_gpu_request(*request);
-        request->completed.store(true, std::memory_order_release);
-        request->completed.notify_one();
+        {
+            std::lock_guard<std::mutex> lock(request->completion_mutex);
+            request->completed = true;
+        }
+        request->completion_cv.notify_one();
     }
 }
 

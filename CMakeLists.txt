@@ -28,6 +28,8 @@ else()
     set(GCRECOMP_FETCH_SDL3 ON CACHE BOOL "" FORCE)
 endif()
 
+option(MP7_ENABLE_VERBOSE_DIAGNOSTICS "Enable high-volume guest, callback, and scheduler audit logging" OFF)
+
 include(FetchContent)
 
 # Fetch the runtime/toolkit used to generate this project's recompiled C++.
@@ -42,8 +44,16 @@ FetchContent_Declare(gcrecomp
     GIT_REPOSITORY https://github.com/To-Recomp/gcrecomp.git
     GIT_TAG 4da822cee8bfb590723823cba312ceb418346308)
 FetchContent_MakeAvailable(gcrecomp)
+
+if(MP7_ENABLE_VERBOSE_DIAGNOSTICS)
+    target_compile_definitions(gcrecomp_runtime PRIVATE MP7_ENABLE_VERBOSE_DIAGNOSTICS=1)
+endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompDVD.cmake")
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompDiagnostics.cmake")
+if(MP7_ENABLE_VERBOSE_DIAGNOSTICS)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompDiagnostics.cmake")
+else()
+    message(STATUS "MP7 verbose guest diagnostics disabled (use -DMP7_ENABLE_VERBOSE_DIAGNOSTICS=ON to enable).")
+endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompMP7Scheduler.cmake")
 # Register-level DI/DMA handling for MP7's native DVD driver.
 # Keep the Windows link workflow validating changes to the local DI runtime source.
