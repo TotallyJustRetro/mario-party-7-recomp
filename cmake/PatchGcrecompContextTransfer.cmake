@@ -861,15 +861,15 @@ endif()
 # offset 0xC8 and resumes at 0xCC. That PC is an instruction in the same REL
 # function, not a registered function entry, so keep the C++ caller frame alive
 # and continue at the local label when OSLoadContext restores it.
-set(_mp7_bootmp7_rel_resume_source "\${MP7_RECOMP_DIR}/rel_bootmp7Dll_0000.cpp")
-if(NOT EXISTS "\${_mp7_bootmp7_rel_resume_source}")
+set(_mp7_bootmp7_rel_resume_source "${MP7_RECOMP_DIR}/rel_bootmp7Dll_0000.cpp")
+if(NOT EXISTS "${_mp7_bootmp7_rel_resume_source}")
     message(FATAL_ERROR "Cannot install Crash8 REL context resume: rel_bootmp7Dll_0000.cpp was not found.")
 endif()
-file(READ "\${_mp7_bootmp7_rel_resume_source}" _mp7_bootmp7_rel_resume_text)
+file(READ "${_mp7_bootmp7_rel_resume_source}" _mp7_bootmp7_rel_resume_text)
 if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_LOCAL_CONTEXT_RESUME_900000CC")
     set(_mp7_bootmp7_rel_call_needle [=[
     { static const gcrecomp::RecompiledFunc f_ = g_func_table.lookup(0x8000E864u); ctx->lr = (rel_bootmp7Dll::base[1] + 0xCCu); if (f_) f_(ctx, mem); else CALL_INDIRECT(0x8000E864u, ctx, mem); } // bl (outside the module)]=])
-    string(FIND "\${_mp7_bootmp7_rel_resume_text}" "\${_mp7_bootmp7_rel_call_needle}" _mp7_bootmp7_rel_call_pos)
+    string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_call_needle}" _mp7_bootmp7_rel_call_pos)
     if(_mp7_bootmp7_rel_call_pos EQUAL -1)
         message(FATAL_ERROR "Cannot install Crash8 REL context resume: bootmp7Dll call to 0x8000E864 at offset 0xC8 was not found.")
     endif()
@@ -885,14 +885,14 @@ if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_LOCAL_CONTEXT_RESUME_90
     }
 label_900000CC: // MP7_BOOTMP7_LOCAL_CONTEXT_RESUME_900000CC
 ]=])
-    string(REPLACE "\${_mp7_bootmp7_rel_call_needle}" "\${_mp7_bootmp7_rel_call_replacement}"
-        _mp7_bootmp7_rel_resume_text "\${_mp7_bootmp7_rel_resume_text}")
-    file(WRITE "\${_mp7_bootmp7_rel_resume_source}" "\${_mp7_bootmp7_rel_resume_text}")
+    string(REPLACE "${_mp7_bootmp7_rel_call_needle}" "${_mp7_bootmp7_rel_call_replacement}"
+        _mp7_bootmp7_rel_resume_text "${_mp7_bootmp7_rel_resume_text}")
+    file(WRITE "${_mp7_bootmp7_rel_resume_source}" "${_mp7_bootmp7_rel_resume_text}")
 endif()
 if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_LOCAL_CONTEXT_RESUME_900000CC")
     message(FATAL_ERROR "Crash8 bootmp7Dll continuation label was not installed.")
 endif()
-set(MP7_CONTEXT_BOOTMP7_REL_RESUME_SOURCE "\${_mp7_bootmp7_rel_resume_source}")
+set(MP7_CONTEXT_BOOTMP7_REL_RESUME_SOURCE "${_mp7_bootmp7_rel_resume_source}")
 
 message(STATUS "MP7 continuation trampolines installed for 0x8000E830, 0x8000E888, 0x8000E920, 0x8003C3E8, 0x8003D5A0, 0x80005AB4, and 0x800032AC.")
 
