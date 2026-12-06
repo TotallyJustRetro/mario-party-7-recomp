@@ -689,10 +689,10 @@ static bool save_launcher_input_bindings(const LauncherInputBindings& b, std::st
         return false;
     }
 
-    file << "# Cruise Navigator controller and keyboard bindings\n\n[ keyboard ]\n";
+    file << "# Cruise Navigator controller and keyboard bindings\n\n[keyboard]\n";
     for (int i = 0; i < kInputControlCount; ++i)
         file << kInputControlNames[i] << " = \"" << b.keyboard[i] << "\"\n";
-    file << "\n[ gamepad ]\n";
+    file << "\n[gamepad]\n";
     for (int i = 0; i < kInputControlCount; ++i)
         file << kInputControlNames[i] << " = \"" << b.gamepad[i] << "\"\n";
     file.close();
@@ -1139,7 +1139,6 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
 #endif
                     } else if (btn_hit(controls_btn, e.button.x, e.button.y)) {
                         load_launcher_input_bindings(input_bindings);
-                        input_bindings_loaded = true;
                         refresh_launcher_controllers();
                         gamepad_tab = true;
                         show_controls = true;
