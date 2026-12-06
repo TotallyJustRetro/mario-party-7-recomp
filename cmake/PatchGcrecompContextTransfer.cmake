@@ -382,27 +382,18 @@ if(NOT _mp7_worker_context_text MATCHES "MP7_LOCAL_CONTEXT_RESUME_8000E830")
     if(_mp7_worker_fn_start EQUAL -1)
         message(FATAL_ERROR "Cannot install MP7 worker continuation: fn_8000e7e4 was not found.")
     endif()
+    # This helper is the final guest function in recomp_0000.cpp in the
+    # current generated split, so there is no following // ---- function
+    # banner to use as an end marker. Search only the suffix beginning at the
+    # exact function signature, then replace the uniquely-addressed call site.
     string(SUBSTRING "${_mp7_worker_context_text}" ${_mp7_worker_fn_start} -1 _mp7_worker_fn_tail)
-    string(REGEX MATCH "\\r?\\n}([ \\t\\r\\n]*)\\r?\\n[ \\t]*// ---- (fn|func)_[A-Za-z0-9_]+" _mp7_worker_fn_end_match
-        "${_mp7_worker_fn_tail}")
-    if(NOT _mp7_worker_fn_end_match)
-        message(FATAL_ERROR "Cannot bound fn_8000e7e4 while installing its local context continuation.")
-    endif()
-    string(FIND "${_mp7_worker_fn_tail}" "${_mp7_worker_fn_end_match}" _mp7_worker_fn_end)
-    string(REGEX MATCH "^\\r?\\n}" _mp7_worker_fn_close "${_mp7_worker_fn_end_match}")
-    string(LENGTH "${_mp7_worker_fn_close}" _mp7_worker_fn_close_len)
-    math(EXPR _mp7_worker_fn_block_len "${_mp7_worker_fn_end} + ${_mp7_worker_fn_close_len}")
-    string(SUBSTRING "${_mp7_worker_context_text}" 0 ${_mp7_worker_fn_start} _mp7_worker_prefix)
-    string(SUBSTRING "${_mp7_worker_context_text}" ${_mp7_worker_fn_start} ${_mp7_worker_fn_block_len} _mp7_worker_fn_block)
-    math(EXPR _mp7_worker_fn_suffix_start "${_mp7_worker_fn_start} + ${_mp7_worker_fn_block_len}")
-    string(SUBSTRING "${_mp7_worker_context_text}" ${_mp7_worker_fn_suffix_start} -1 _mp7_worker_suffix)
 
     set(_mp7_worker_resume_needle [=[
     // 0x8000E82C: bl
     ctx->lr = 0x8000E830u; fn_8000b72c(ctx, mem); // bl]=])
-    string(FIND "${_mp7_worker_fn_block}" "${_mp7_worker_resume_needle}" _mp7_worker_resume_pos)
+    string(FIND "${_mp7_worker_fn_tail}" "${_mp7_worker_resume_needle}" _mp7_worker_resume_pos)
     if(_mp7_worker_resume_pos EQUAL -1)
-        message(FATAL_ERROR "Cannot install MP7 worker continuation: call at 0x8000E82C was not found.")
+        message(FATAL_ERROR "Cannot install MP7 worker continuation: call at 0x8000E82C was not found after fn_8000e7e4.")
     endif()
     set(_mp7_worker_resume_replacement [=[
     // 0x8000E82C: bl
@@ -417,8 +408,9 @@ if(NOT _mp7_worker_context_text MATCHES "MP7_LOCAL_CONTEXT_RESUME_8000E830")
 label_8000E830: // MP7_LOCAL_CONTEXT_RESUME_8000E830
     // 0x8000E830: cmpwi]=])
     string(REPLACE "${_mp7_worker_resume_needle}" "${_mp7_worker_resume_replacement}"
-        _mp7_worker_fn_block "${_mp7_worker_fn_block}")
-    set(_mp7_worker_context_text "${_mp7_worker_prefix}${_mp7_worker_fn_block}${_mp7_worker_suffix}")
+        _mp7_worker_fn_tail "${_mp7_worker_fn_tail}")
+    string(SUBSTRING "${_mp7_worker_context_text}" 0 ${_mp7_worker_fn_start} _mp7_worker_prefix)
+    set(_mp7_worker_context_text "${_mp7_worker_prefix}${_mp7_worker_fn_tail}")
     file(WRITE "${_mp7_worker_context_source}" "${_mp7_worker_context_text}")
 endif()
 
