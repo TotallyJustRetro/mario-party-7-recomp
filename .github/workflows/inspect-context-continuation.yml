@@ -139,7 +139,7 @@ jobs:
             "===== CALLER CONTINUATION $address =====" | Add-Content -LiteralPath $result
             $found = $false
             foreach ($file in $files) {
-              $hit = Select-String -LiteralPath $file.FullName -SimpleMatch -Pattern "// 0x$address:" | Select-Object -First 1
+              $hit = Select-String -LiteralPath $file.FullName -SimpleMatch -Pattern ("// 0x{0}:" -f $address) | Select-Object -First 1
               if (-not $hit) { continue }
               $found = $true
               "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
