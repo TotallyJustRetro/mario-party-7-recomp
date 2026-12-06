@@ -159,6 +159,90 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Trace main-thread wait-state writers and helpers
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = @(Get-ChildItem -LiteralPath $generated -Filter "recomp_*.cpp")
+          if ($files.Count -eq 0) { throw "Generated recomp source files are missing." }
+          $result = Join-Path $env:GITHUB_WORKSPACE "main-wait-condition-inspection.txt"
+          "Observed main-thread loop: fn_8003c3a4 checks r13-29348 against -1; inspect all writers and its callees." | Set-Content -LiteralPath $result -Encoding utf8
+
+          foreach ($name in @("fn_8003c2b4", "fn_8003c3a4", "fn_8000e2b4", "fn_8000e864", "fn_8000e7e4", "fn_80049400", "fn_8004343c", "fn_8006e1d0", "fn_80047fc4", "func_800404E8", "fn_80085114", "fn_80041430", "fn_8000b72c", "fn_8000bc04", "fn_800f92e8", "func_8000B7A0")) {
+            "" | Add-Content -LiteralPath $result
+            "===== FUNCTION $name =====" | Add-Content -LiteralPath $result
+            $pattern = "^void $name\(PPCContext\* ctx, Memory\* mem\) \{"
+            $match = $null
+            foreach ($file in $files) {
+              $match = Select-String -LiteralPath $file.FullName -Pattern $pattern | Select-Object -First 1
+              if ($match) { break }
+            }
+            if (-not $match) {
+              "Function definition not found." | Add-Content -LiteralPath $result
+              continue
+            }
+            "$($match.Path):$($match.LineNumber)" | Add-Content -LiteralPath $result
+            $source = Get-Content -LiteralPath $match.Path
+            $start = $match.LineNumber - 1
+            $limit = [Math]::Min($source.Length - 1, $start + 1400)
+            for ($i = $start; $i -le $limit; $i++) {
+              "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func|OS)[A-Za-z0-9_]+ @') { break }
+            }
+            "---" | Add-Content -LiteralPath $result
+          }
+
+          foreach ($offset in @("-29348", "-29344", "-29364", "-29376", "-29272")) {
+            "" | Add-Content -LiteralPath $result
+            "===== ALL READ/WRITE REFERENCES TO r13 $offset =====" | Add-Content -LiteralPath $result
+            $pattern = 'ctx->r\[13\] \+ ' + [regex]::Escape($offset)
+            $hits = @($files | Select-String -Pattern $pattern -Context 14,14)
+            if ($hits.Count -eq 0) {
+              "No direct r13-relative source references found." | Add-Content -LiteralPath $result
+              continue
+            }
+            foreach ($hit in $hits | Select-Object -First 100) {
+              $source = Get-Content -LiteralPath $hit.Path
+              $signature = "Containing function: not found"
+              for ($i = $hit.LineNumber - 1; $i -ge 0 -and $i -ge $hit.LineNumber - 3500; $i--) {
+                if ($source[$i] -match '^void (?:fn|func|OS|DVD)[A-Za-z0-9_]+\(PPCContext\* ctx, Memory\* mem\)') {
+                  $signature = "Containing function: " + $source[$i].Trim()
+                  break
+                }
+              }
+              "" | Add-Content -LiteralPath $result
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $signature | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
+          "" | Add-Content -LiteralPath $result
+          "===== GLOBAL ADDRESS / DEBUG STRING REFERENCES =====" | Add-Content -LiteralPath $result
+          foreach ($needle in @("0x802F2F3C", "0x802F2F40", "0x802F2F88", "0x802F2F2C", "0x802F2F20", "0x802546D8", "0x80254727", "0x80254738", "0x80254751")) {
+            "----- $needle -----" | Add-Content -LiteralPath $result
+            $hits = @($files | Select-String -SimpleMatch -Pattern $needle -Context 8,8)
+            if ($hits.Count -eq 0) { "No literal reference." | Add-Content -LiteralPath $result }
+            foreach ($hit in $hits | Select-Object -First 30) {
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+            }
+          }
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload main wait-condition inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: main-wait-condition-inspection
+          path: main-wait-condition-inspection.txt
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Inspect thread-wait caller at 0x80072530
         shell: powershell
         run: |
