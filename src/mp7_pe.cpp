@@ -7,9 +7,11 @@
 
 #include "mp7_pe.h"
 
+#include <atomic>
+#include <cstdarg>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstdint>
 
 #include "gcrecomp/interrupts.h"
 #include "gcrecomp/runtime.h"
@@ -63,6 +65,18 @@ bool trace_enabled() {
     return enabled;
 }
 
+void trace_event(const char* format, ...) {
+    static std::atomic<unsigned> trace_count{0};
+    const unsigned index = trace_count.fetch_add(1, std::memory_order_relaxed);
+    if (!trace_enabled() && index >= 48) return;
+
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(stderr, format, args);
+    va_end(args);
+    std::fflush(stderr);
+}
+
 uint16_t pe_control(Memory* mem) {
     return read_be16(mem->hw_regs + (kPeControl - Memory::HW_REG_BASE));
 }
@@ -81,8 +95,8 @@ void clear_pi_cause(Memory* mem, uint32_t bits) {
     write_be32(p, read_be32(p) & ~bits);
 }
 
-bool interrupt_ready(Memory* mem, uint32_t interrupt_id,
-                     uint16_t control, uint32_t cause, uint32_t mask) {
+bool interrupt_ready(uint32_t interrupt_id, uint16_t control,
+                     uint32_t cause, uint32_t mask) {
     if (interrupt_id == kOsIntrPeToken) {
         return (control & (kPeTokenEnable | kPeTokenStatus)) ==
                    (kPeTokenEnable | kPeTokenStatus) &&
@@ -120,11 +134,9 @@ void mp7_pe_write16(Memory* mem, uint32_t address, uint16_t value) {
     if (value & kPeFinishStatus) acknowledged |= kPiCausePeFinish;
     if (acknowledged) clear_pi_cause(mem, acknowledged);
 
-    if (trace_enabled() && acknowledged) {
-        std::fprintf(stderr,
-                     "[MP7 PE] acknowledge control=0x%04X remaining=0x%04X PI_cause=0x%08X\n",
-                     value, next_value, pi_value(mem, kPiCause));
-        std::fflush(stderr);
+    if (acknowledged) {
+        trace_event("[MP7 PE] acknowledge control=0x%04X remaining=0x%04X PI_cause=0x%08X\n",
+                    value, next_value, pi_value(mem, kPiCause));
     }
 }
 
@@ -149,57 +161,46 @@ void mp7_pe_raise(Memory* mem, uint32_t interrupt_id) {
     }
 
     // An event from a locally disabled PE source must not reach the PI.
-    if (!(control & enable_bit)) return;
+    if (!(control & enable_bit)) {
+        trace_event("[MP7 PE] suppress intr=0x%02X local_control=0x%04X (source disabled)\n",
+                    interrupt_id, control);
+        return;
+    }
 
     uint8_t* p = mem->hw_regs + (kPeControl - Memory::HW_REG_BASE);
     write_be16(p, uint16_t(control | status_bit));
     set_pi_cause(mem, pi_bit);
 
-    if (trace_enabled()) {
-        static unsigned trace_count = 0;
-        if (trace_count++ < 128) {
-            std::fprintf(stderr,
-                         "[MP7 PE] raise intr=0x%02X control=0x%04X PI_cause=0x%08X PI_mask=0x%08X\n",
-                         interrupt_id, pe_control(mem), pi_value(mem, kPiCause),
-                         pi_value(mem, kPiMask));
-            std::fflush(stderr);
-        }
-    }
+    trace_event("[MP7 PE] raise intr=0x%02X control=0x%04X PI_cause=0x%08X PI_mask=0x%08X\n",
+                interrupt_id, pe_control(mem), pi_value(mem, kPiCause),
+                pi_value(mem, kPiMask));
 }
 
 void mp7_pe_poll(PPCContext*, Memory* mem) {
     if (!mem || !sched::interrupts_enabled()) return;
 
-    const uint16_t control = pe_control(mem);
-    const uint32_t cause = pi_value(mem, kPiCause);
-    const uint32_t mask = pi_value(mem, kPiMask);
-
-    // Token is delivered before Finish when both are pending. Each handler
-    // acknowledges its own PE status bit; the acknowledgement also clears the
-    // matching PI cause bit through mp7_pe_write16.
-    for (const uint32_t interrupt_id : {kOsIntrPeToken, kOsIntrPeFinish}) {
-        if (!interrupt_ready(mem, interrupt_id, control, cause, mask)) continue;
+    // Re-read the device registers for each source. The first handler may
+    // acknowledge its own flag, modify a mask, or trigger another PE event.
+    constexpr uint32_t interrupt_ids[] = {kOsIntrPeToken, kOsIntrPeFinish};
+    for (const uint32_t interrupt_id : interrupt_ids) {
+        const uint16_t control = pe_control(mem);
+        const uint32_t cause = pi_value(mem, kPiCause);
+        const uint32_t mask = pi_value(mem, kPiMask);
+        if (!interrupt_ready(interrupt_id, control, cause, mask)) continue;
 
         const uint32_t handler = g_interrupts.handlers[interrupt_id];
-        if (!handler) continue;
-
-        const bool delivered = sched::dispatch_interrupt(interrupt_id, handler, mem);
-        if (trace_enabled()) {
-            std::fprintf(stderr,
-                         "[MP7 PE] dispatch intr=0x%02X handler=0x%08X delivered=%u control=0x%04X PI_cause=0x%08X\n",
-                         interrupt_id, handler, delivered ? 1u : 0u,
-                         pe_control(mem), pi_value(mem, kPiCause));
-            std::fflush(stderr);
+        if (!handler) {
+            trace_event("[MP7 PE] pending intr=0x%02X but no guest handler is registered\n",
+                        interrupt_id);
+            continue;
         }
 
-        // Read the live hardware registers again after the guest handler:
-        // acknowledging one source must not drop another pending PE source.
-        const uint16_t live_control = pe_control(mem);
-        const uint32_t live_cause = pi_value(mem, kPiCause);
-        const uint32_t live_mask = pi_value(mem, kPiMask);
-        (void)live_control;
-        (void)live_cause;
-        (void)live_mask;
+        // dispatch_interrupt uses the currently running guest thread's live
+        // PPC context, interrupt stack, and masked/no-switch handler context.
+        const bool delivered = sched::dispatch_interrupt(interrupt_id, handler, mem);
+        trace_event("[MP7 PE] dispatch intr=0x%02X handler=0x%08X delivered=%u control=0x%04X PI_cause=0x%08X\n",
+                    interrupt_id, handler, delivered ? 1u : 0u,
+                    pe_control(mem), pi_value(mem, kPiCause));
     }
 }
 
