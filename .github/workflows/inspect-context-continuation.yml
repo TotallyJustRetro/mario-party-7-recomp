@@ -236,6 +236,25 @@ jobs:
             "recomp_0000.cpp was not found." | Add-Content -LiteralPath $result
           }
 
+
+          foreach ($name in @("recomp_funcs.h", "recomp_register.cpp", "recomp_common.h")) {
+            $path = Join-Path $generated $name
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            "" | Add-Content -LiteralPath $result
+            "===== HEADER / REGISTRY CONTEXT: $name =====" | Add-Content -LiteralPath $result
+            $source = Get-Content -LiteralPath $path
+            if ($name -eq "recomp_register.cpp") {
+              for ($i = 0; $i -lt [Math]::Min(35, $source.Length); $i++) {
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+            } else {
+              $hits = @(Select-String -LiteralPath $path -Pattern "main\\(|fn_8000e8f4|PPCContext|Memory\\*")
+              foreach ($hit in $hits | Select-Object -First 30) {
+                "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              }
+            }
+          }
+
           Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Upload context continuation inspection
