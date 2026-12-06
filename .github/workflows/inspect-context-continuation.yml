@@ -46,7 +46,7 @@ jobs:
           "" | Add-Content -LiteralPath $result
 
           foreach ($target in @("8000E8F4", "8000E920", "8000B72C", "8000B7A0", "8003C3A4")) {
-            "===== ADDRESS $target: definitions and references =====" | Add-Content -LiteralPath $result
+            "===== ADDRESS ${target}: definitions and references =====" | Add-Content -LiteralPath $result
             $matches = @($files | Select-String -Pattern $target -Context 3,5)
             foreach ($hit in $matches | Select-Object -First 100) {
               "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
