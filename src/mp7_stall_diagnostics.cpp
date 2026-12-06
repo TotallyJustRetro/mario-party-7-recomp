@@ -80,8 +80,30 @@ void mp7_service_stall_snapshot(Memory* mem) {
         std::fprintf(stderr, "[stall snapshot] current_tcb outside valid MEM1: 0x%08X\n", current_thread);
     }
 
-    // Addresses identified by the generated-code wait-condition inspection.
-    // They are candidates for correlation, not assumed meanings for the fields.
+    // The last runtime run showed the main thread sleeping on the queue
+    // at r13-27620 while its guest loop tests the byte at r13-27624.
+    // Capture both from the live context; GCRECOMP_WATCH logs every writer
+    // with its recompiled guest-function and register context.
+    if (guest && guest->r[13] >= 27624u) {
+        const uint32_t signal_addr = guest->r[13] - 27624u;
+        const uint32_t wait_queue = guest->r[13] - 27620u;
+        if (valid_guest_range(mem, signal_addr, 12)) {
+            std::fprintf(stderr,
+                "[stall snapshot] observed_wait_signal r13=0x%08X signal_addr=0x%08X value=%02X queue_addr=0x%08X queue_head=0x%08X queue_tail=0x%08X adjacent_words=[%08X,%08X,%08X]\n",
+                guest->r[13], signal_addr, mem->read8(signal_addr),
+                wait_queue, mem->read32(wait_queue), mem->read32(wait_queue + 4),
+                mem->read32(signal_addr), mem->read32(signal_addr + 4),
+                mem->read32(signal_addr + 8));
+        } else {
+            std::fprintf(stderr,
+                "[stall snapshot] observed_wait_signal address outside valid MEM1: r13=0x%08X signal_addr=0x%08X\n",
+                guest->r[13], signal_addr);
+        }
+    } else {
+        std::fprintf(stderr, "[stall snapshot] observed_wait_signal unavailable: live r13 context missing\n");
+    }
+
+    // Earlier main-loop candidates retained for correlation with this separate wait path.
     std::fprintf(stderr,
         "[stall snapshot] main_wait_candidates 2F20=0x%08X 2F2C=0x%08X 2F3C=0x%08X 2F40=0x%08X 2F88=%02X\n",
         mem->read32(0x802F2F20), mem->read32(0x802F2F2C),
