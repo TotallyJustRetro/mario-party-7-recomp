@@ -2,7 +2,6 @@
 
 #include "mp7_ai.h"
 #include "mp7_di.h"
-#include "gcrecomp/bench.h"
 #include "gcrecomp/hw/gc_hw.h"
 #include "gcrecomp/hw/os_defs.h"
 #include "gcrecomp/threads.h"
@@ -58,17 +57,16 @@ void mp7_service_stall_snapshot(Memory* mem) {
     }
 
     std::fprintf(stderr,
-        "[stall snapshot] scheduler threads=%zu current_tcb=0x%08X queue=[0x%08X,0x%08X] retraces=%llu idle_ns=%llu interrupts_enabled=%u mem_ops=%llu write_clock=%u\n",
+        "[stall snapshot] scheduler threads=%zu current_tcb=0x%08X queue=[0x%08X,0x%08X] retraces=%llu idle_ns=%llu interrupts_enabled=%u\n",
         sched::thread_count(), current_thread, queue_head, queue_tail,
         static_cast<unsigned long long>(sched::retrace_count()),
         static_cast<unsigned long long>(sched::idle_ns()),
-        sched::interrupts_enabled() ? 1u : 0u,
-        static_cast<unsigned long long>(bench::g_mem_ops), mem->write_clock);
+        sched::interrupts_enabled() ? 1u : 0u);
 
     if (valid_guest_range(mem, current_thread, os::OSThread::SIZE)) {
         std::fprintf(stderr,
             "[stall snapshot] current_tcb state=%u suspend=%u priority=%u queue=0x%08X stack=[0x%08X,0x%08X] saved_pc=0x%08X saved_lr=0x%08X saved_r1=0x%08X saved_r13=0x%08X\n",
-            mem->read16(current_thread + os::thread_off::STATE),
+            static_cast<unsigned>(mem->read16(current_thread + os::thread_off::STATE)),
             mem->read32(current_thread + os::thread_off::SUSPEND_COUNT),
             mem->read32(current_thread + os::thread_off::PRIORITY),
             mem->read32(current_thread + os::thread_off::QUEUE),
