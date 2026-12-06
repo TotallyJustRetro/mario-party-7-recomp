@@ -139,6 +139,48 @@ jobs:
             }
           }
 
+          # Match the live module's exact OSModuleInfo signature from Crash8.
+          # module id 1, version 3, 19 sections, executable mask 0x2:
+          # sec1=0xF028, sec2=4, sec3=4, sec4=0x528, sec5=0x407B1, sec6=0x12A.
+          $relRegistrationFiles = @(Get-ChildItem -LiteralPath $generated -Recurse -File -Filter "rel_*_register.cpp")
+          "REL registration files: $($relRegistrationFiles.Count)" | Add-Content -LiteralPath $result
+          $signatureNeedles = @("0x0000F028", "0x000407B1", "0x00000528", "0x0000012A")
+          $signatureDecimalNeedles = @("61480", "264113", "1320", "298")
+          foreach ($file in $relRegistrationFiles) {
+            $sourceText = Get-Content -LiteralPath $file.FullName -Raw
+            $allHex = $true
+            foreach ($needle in $signatureNeedles) {
+              if ($sourceText.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $allHex = $false; break }
+            }
+            $allDecimal = $true
+            foreach ($needle in $signatureDecimalNeedles) {
+              if ($sourceText -notmatch ("(?<![0-9])" + $needle + "(?![0-9])")) { $allDecimal = $false; break }
+            }
+            if ($allHex -or $allDecimal) {
+              "" | Add-Content -LiteralPath $result
+              "===== POSSIBLE CRASH8 MODULE SIGNATURE: $($file.FullName) =====" | Add-Content -LiteralPath $result
+              Get-Content -LiteralPath $file.FullName | Add-Content -LiteralPath $result
+            }
+          }
+
+          # The live executable section begins at 0x805D50E4, so the observed
+          # resume addresses are section offsets 0xA0 and 0xCC respectively.
+          foreach ($needle in @("900000A0", "900000CC")) {
+            "" | Add-Content -LiteralPath $result
+            "===== CRASH8 SECTION-OFFSET SOURCE LOOKUP $needle =====" | Add-Content -LiteralPath $result
+            $hits = @($relFiles | Select-String -SimpleMatch -Pattern $needle -Context 12,18)
+            if ($hits.Count -eq 0) {
+              "No literal virtual-address match in REL C++ sources." | Add-Content -LiteralPath $result
+            }
+            foreach ($hit in $hits | Select-Object -First 30) {
+              ("{0}:{1}: {2}" -f $hit.Path, $hit.LineNumber, $hit.Line.Trim()) | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+          }
+
           $relFunctions = @($relFiles | Select-String -Pattern '^void (?:fn|func)_[A-Fa-f0-9_]+' | Select-Object -First 100)
           "" | Add-Content -LiteralPath $result
           "===== First 100 REL generated function definitions =====" | Add-Content -LiteralPath $result
