@@ -207,26 +207,27 @@ jobs:
 
 
           "" | Add-Content -LiteralPath $result
-          "===== FULL __start FUNCTION CONTAINING 0x80005AB4 =====" | Add-Content -LiteralPath $result
-          $startFile = $files | Where-Object { $_.Name -eq "recomp_0000.cpp" } | Select-Object -First 1
-          if ($startFile) {
-            $source = Get-Content -LiteralPath $startFile.FullName
-            $hit = Select-String -LiteralPath $startFile.FullName -SimpleMatch -Pattern "// 0x80005AB4: bl" | Select-Object -First 1
+          "===== FULL CONTAINING FUNCTION FOR CALLER RETURN 0x80005AB4 =====" | Add-Content -LiteralPath $result
+          $callerFile = $files | Where-Object { $_.Name -eq "recomp_0000.cpp" } | Select-Object -First 1
+          if ($callerFile) {
+            $source = Get-Content -LiteralPath $callerFile.FullName
+            $hit = Select-String -LiteralPath $callerFile.FullName -SimpleMatch -Pattern "// 0x80005AB4: bl" | Select-Object -First 1
             if ($hit) {
               $functionStart = -1
               for ($i = $hit.LineNumber - 1; $i -ge 0; $i--) {
-                if ($source[$i] -match '^void __start\(PPCContext\* ctx, Memory\* mem\) \{') {
+                if ($source[$i] -match '^void [A-Za-z_][A-Za-z0-9_]*\(PPCContext\* ctx, Memory\* mem\) \{') {
                   $functionStart = $i
                   break
                 }
               }
               if ($functionStart -ge 0) {
+                "Containing function signature: $($source[$functionStart])" | Add-Content -LiteralPath $result
                 for ($i = $functionStart; $i -lt $source.Length; $i++) {
                   if ($i -gt $functionStart -and $source[$i] -match '^// ---- (fn|func|__start)') { break }
                   "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
                 }
               } else {
-                "The containing __start signature was not found." | Add-Content -LiteralPath $result
+                "Containing generated function signature was not found." | Add-Content -LiteralPath $result
               }
             } else {
               "The exact 0x80005AB4 instruction was not found in recomp_0000.cpp." | Add-Content -LiteralPath $result
