@@ -414,6 +414,86 @@ label_8000E830: // MP7_LOCAL_CONTEXT_RESUME_8000E830
     file(WRITE "${_mp7_worker_context_source}" "${_mp7_worker_context_text}")
 endif()
 
+# An OSLoadContext inside fn_8000b72c can unwind past the active host C++
+# frames, so the local catch above is not sufficient for the resumed worker.
+# Give the restored guest LR an explicit entry that skips the helper prologue
+# and continues at the instruction immediately after the guest call.
+if(NOT _mp7_worker_context_text MATCHES "MP7_CONTEXT_RESUME_E830_ENTRY")
+    set(_mp7_worker_entry_needle [=[
+void fn_8000e7e4(PPCContext* ctx, Memory* mem) {
+]=])
+    set(_mp7_worker_entry_replacement [=[
+void fn_8000e7e4(PPCContext* ctx, Memory* mem) {
+    if (ctx->pc == 0x8000E830u) {
+        ctx->pc = 0;
+        goto label_8000E830;
+    } // MP7_CONTEXT_RESUME_E830_ENTRY
+]=])
+    string(FIND "${_mp7_worker_context_text}" "${_mp7_worker_entry_needle}" _mp7_worker_entry_pos)
+    if(_mp7_worker_entry_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot add MP7 worker resume entry at 0x8000E830.")
+    endif()
+    string(REPLACE "${_mp7_worker_entry_needle}" "${_mp7_worker_entry_replacement}"
+        _mp7_worker_context_text "${_mp7_worker_context_text}")
+    file(WRITE "${_mp7_worker_context_source}" "${_mp7_worker_context_text}")
+endif()
+if(NOT _mp7_worker_context_text MATCHES "MP7_LOCAL_CONTEXT_RESUME_8000E830")
+    message(FATAL_ERROR "The MP7 worker resume label at 0x8000E830 is missing.")
+endif()
+set(MP7_CONTEXT_WORKER_RESUME_SOURCE "${_mp7_worker_context_source}")
+
+# The saved worker stack shows fn_8000e7e4 returning to 0x8003C3E8 inside
+# fn_8003c3a4. That caller continuation also needs a synthetic dispatcher
+# entry; otherwise the worker helper can resume but its caller cannot.
+file(GLOB _mp7_worker_caller_candidates "${MP7_RECOMP_DIR}/recomp_*.cpp")
+set(_mp7_worker_caller_source "")
+set(_mp7_worker_caller_text "")
+foreach(_candidate IN LISTS _mp7_worker_caller_candidates)
+    file(READ "${_candidate}" _candidate_text)
+    string(FIND "${_candidate_text}" "void fn_8003c3a4(PPCContext* ctx, Memory* mem) {" _candidate_fn_pos)
+    if(NOT _candidate_fn_pos EQUAL -1)
+        if(_mp7_worker_caller_source)
+            message(FATAL_ERROR "Multiple generated sources define fn_8003c3a4; worker continuation is ambiguous.")
+        endif()
+        set(_mp7_worker_caller_source "${_candidate}")
+        set(_mp7_worker_caller_text "${_candidate_text}")
+    endif()
+endforeach()
+if(NOT _mp7_worker_caller_source)
+    message(FATAL_ERROR "Cannot install MP7 worker caller continuation: fn_8003c3a4 was not found.")
+endif()
+
+if(NOT _mp7_worker_caller_text MATCHES "MP7_CONTEXT_RESUME_C3E8_ENTRY")
+    set(_mp7_worker_caller_entry_needle [=[
+void fn_8003c3a4(PPCContext* ctx, Memory* mem) {
+]=])
+    set(_mp7_worker_caller_entry_replacement [=[
+void fn_8003c3a4(PPCContext* ctx, Memory* mem) {
+    if (ctx->pc == 0x8003C3E8u) {
+        ctx->pc = 0;
+        goto label_8003C3E8;
+    } // MP7_CONTEXT_RESUME_C3E8_ENTRY
+]=])
+    string(FIND "${_mp7_worker_caller_text}" "${_mp7_worker_caller_entry_needle}" _mp7_worker_caller_entry_pos)
+    if(_mp7_worker_caller_entry_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot add MP7 caller resume entry at 0x8003C3E8.")
+    endif()
+    string(REPLACE "${_mp7_worker_caller_entry_needle}" "${_mp7_worker_caller_entry_replacement}"
+        _mp7_worker_caller_text "${_mp7_worker_caller_text}")
+endif()
+
+if(NOT _mp7_worker_caller_text MATCHES "MP7_CONTEXT_RESUME_C3E8_LABEL")
+    set(_mp7_worker_caller_return_needle "    // 0x8003C3E8: addi")
+    string(FIND "${_mp7_worker_caller_text}" "${_mp7_worker_caller_return_needle}" _mp7_worker_caller_return_pos)
+    if(_mp7_worker_caller_return_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot locate caller continuation instruction 0x8003C3E8.")
+    endif()
+    set(_mp7_worker_caller_return_replacement "label_8003C3E8: // MP7_CONTEXT_RESUME_C3E8_LABEL\n    // 0x8003C3E8: addi")
+    string(REPLACE "${_mp7_worker_caller_return_needle}" "${_mp7_worker_caller_return_replacement}"
+        _mp7_worker_caller_text "${_mp7_worker_caller_text}")
+endif()
+file(WRITE "${_mp7_worker_caller_source}" "${_mp7_worker_caller_text}")
+set(MP7_CONTEXT_WORKER_CALLER_RESUME_SOURCE "${_mp7_worker_caller_source}")
 
 # The restored PC values are LR continuations inside existing functions,
 # not function entries. Give those PCs explicit table entries that reconstruct
