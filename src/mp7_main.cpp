@@ -460,6 +460,7 @@ struct GpuDispatchRequest {
 };
 
 std::mutex g_gpu_dispatch_mutex;
+std::condition_variable g_gpu_dispatch_cv;
 std::deque<std::shared_ptr<GpuDispatchRequest>> g_gpu_dispatch_queue;
 std::thread::id g_gpu_render_thread;
 void (*g_original_wgp_write)(uint32_t size, uint64_t value) = nullptr;
@@ -501,6 +502,7 @@ void dispatch_gpu_request(const std::shared_ptr<GpuDispatchRequest>& request) {
         std::lock_guard<std::mutex> lock(g_gpu_dispatch_mutex);
         g_gpu_dispatch_queue.push_back(request);
     }
+    g_gpu_dispatch_cv.notify_one();
 
     const auto wait_started = std::chrono::steady_clock::now();
     g_gpu_queue_request_count.fetch_add(1, std::memory_order_relaxed);
@@ -835,7 +837,15 @@ int main(int argc, char** argv) {
             previous_gpu_frames = frames;
             next_watchdog = now + std::chrono::seconds(2);
         }
-        Sleep(1);
+        // Wake promptly when the guest queues a synchronous GPU request instead of
+        // polling the queue after Sleep(1). Keep a short timeout so SDL events are
+        // still checked regularly while the guest is idle.
+        {
+            std::unique_lock<std::mutex> lock(g_gpu_dispatch_mutex);
+            g_gpu_dispatch_cv.wait_for(lock, std::chrono::milliseconds(1), [] {
+                return !g_gpu_dispatch_queue.empty();
+            });
+        }
     }
     pump_gpu_dispatch_queue();
 
