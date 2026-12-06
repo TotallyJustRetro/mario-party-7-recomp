@@ -14,7 +14,8 @@
 #endif
 
 #include "mp7_launcher.h"
-#include <SDL.h>
+#include "mp7_disc.h"
+#include "mp7_sdl2_dynamic.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,23 +23,52 @@
 #include <stdarg.h>
 #include <math.h>
 #include <errno.h>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <mutex>
+#include <array>
+#include <fstream>
+#include <sstream>
+#include <vector>
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <cstddef>
+#include <cstdlib>
+#include <thread>
+#include <exception>
 
 // ── config ───────────────────────────────────────────────────────────────────
 
-static char s_cfg[512];
-static char s_saved[512];
-static char s_log_folder[512];
-static char s_active_log_dir[512];
+static char s_cfg[1024];
+static char s_saved[4096];
+static char s_log_folder[1024];
+static char s_game_folder[1024];
+static char s_default_game_folder[1024];
+static char s_active_log_dir[1024];
+static bool s_game_folder_portable = true;
 
 static void cfg_init() {
     if (s_cfg[0]) return;
 #ifdef _WIN32
-    char exe[512]; GetModuleFileNameA(NULL, exe, sizeof exe);
-    char* p = strrchr(exe, '\\'); if (p) *p = 0;
-    snprintf(s_cfg, sizeof s_cfg, "%s\\cruise_navigator.cfg", exe);
+    char exe[1024] = {};
+    DWORD length = GetModuleFileNameA(NULL, exe, static_cast<DWORD>(sizeof(exe)));
+    if (length > 0 && length < sizeof(exe)) {
+        char* p = strrchr(exe, '\\');
+        if (p) *p = 0;
+        snprintf(s_cfg, sizeof(s_cfg), "%s\\cruise_navigator.cfg", exe);
+        snprintf(s_default_game_folder, sizeof(s_default_game_folder), "%s\\MP7", exe);
+    } else {
+        snprintf(s_cfg, sizeof(s_cfg), "cruise_navigator.cfg");
+        snprintf(s_default_game_folder, sizeof(s_default_game_folder), "MP7");
+    }
 #else
-    snprintf(s_cfg, sizeof s_cfg, "cruise_navigator.cfg");
+    snprintf(s_cfg, sizeof(s_cfg), "cruise_navigator.cfg");
+    snprintf(s_default_game_folder, sizeof(s_default_game_folder), "MP7");
 #endif
+    strncpy(s_game_folder, s_default_game_folder, sizeof(s_game_folder) - 1);
+    s_game_folder[sizeof(s_game_folder) - 1] = 0;
 }
 
 static void cfg_load() {
@@ -55,6 +85,18 @@ static void cfg_load() {
             strncpy(s_saved, line + 5, sizeof(s_saved) - 1);
         } else if (strncmp(line, "log_folder=", 11) == 0) {
             strncpy(s_log_folder, line + 11, sizeof(s_log_folder) - 1);
+            s_log_folder[sizeof(s_log_folder) - 1] = 0;
+        } else if (strncmp(line, "game_folder=", 12) == 0) {
+            const char* saved_folder = line + 12;
+            if (strcmp(saved_folder, "portable") == 0) {
+                s_game_folder_portable = true;
+                strncpy(s_game_folder, s_default_game_folder, sizeof(s_game_folder) - 1);
+                s_game_folder[sizeof(s_game_folder) - 1] = 0;
+            } else {
+                s_game_folder_portable = false;
+                strncpy(s_game_folder, saved_folder, sizeof(s_game_folder) - 1);
+                s_game_folder[sizeof(s_game_folder) - 1] = 0;
+            }
         } else if (!strchr(line, '=') && !s_saved[0]) {
             // Backward compatibility with the original one-line config.
             strncpy(s_saved, line, sizeof(s_saved) - 1);
@@ -69,6 +111,7 @@ static void cfg_save_config() {
     if (!f) return;
     fprintf(f, "disc=%s\n", s_saved);
     fprintf(f, "log_folder=%s\n", s_log_folder);
+    fprintf(f, "game_folder=%s\n", s_game_folder_portable ? "portable" : s_game_folder);
     fclose(f);
 }
 
@@ -79,8 +122,10 @@ static void cfg_save_config() {
 typedef struct { char text[CN_LINE]; int level; } CnLine;
 static CnLine s_log[CN_LOG_MAX];
 static int s_log_head = 0, s_log_n = 0;
+static std::mutex s_log_mutex;
 
 void cn_log(int level, const char* fmt, ...) {
+    std::lock_guard<std::mutex> log_lock(s_log_mutex);
     va_list ap; va_start(ap, fmt);
     CnLine* ll = &s_log[s_log_head % CN_LOG_MAX];
     time_t t = time(NULL); struct tm* tm_ = localtime(&t);
@@ -174,7 +219,73 @@ static bool choose_log_folder(char* out, int out_len) {
     out[out_len - 1] = 0;
     return true;
 }
+static bool choose_game_folder(char* out, int out_len) {
+    if (!out || out_len < 2) return false;
+    out[0] = 0;
+
+    HRESULT com_result = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    bool must_uninitialize = SUCCEEDED(com_result);
+
+    BROWSEINFOA bi = {};
+    char display_name[MAX_PATH] = {};
+    bi.hwndOwner = GetActiveWindow();
+    bi.pszDisplayName = display_name;
+    bi.lpszTitle = "Choose where Cruise Navigator stores Mario Party 7 game data";
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX;
+
+    LPITEMIDLIST item = SHBrowseForFolderA(&bi);
+    bool ok = false;
+    if (item) {
+        ok = SHGetPathFromIDListA(item, out) != FALSE;
+        CoTaskMemFree(item);
+    }
+
+    if (must_uninitialize) CoUninitialize();
+    if (!ok || !out[0]) return false;
+    out[out_len - 1] = 0;
+    return true;
+}
 #endif
+
+bool launcher_get_game_data_root(char* out, int out_len) {
+    if (!out || out_len < 2) return false;
+    out[0] = 0;
+    cfg_load();
+#ifdef _WIN32
+    const int written = snprintf(out, static_cast<size_t>(out_len), "%s\\game_files", s_game_folder);
+#else
+    const int written = snprintf(out, static_cast<size_t>(out_len), "%s/game_files", s_game_folder);
+#endif
+    if (written < 0 || written >= out_len) {
+        out[0] = 0;
+        return false;
+    }
+    return true;
+}
+
+
+bool launcher_get_diagnostic_log_path(char* out, int out_len) {
+    if (!out || out_len < 2) return false;
+    out[0] = 0;
+#ifdef _WIN32
+    if (s_active_log_dir[0]) {
+        const int written = std::snprintf(out, static_cast<size_t>(out_len),
+                                          "%s\\runtime.log", s_active_log_dir);
+        return written >= 0 && written < out_len;
+    }
+    char exe[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameA(NULL, exe, static_cast<DWORD>(sizeof(exe)));
+    if (length == 0 || length >= sizeof(exe)) return false;
+    char* slash = strrchr(exe, '\\');
+    if (slash) *slash = 0;
+    const int written = std::snprintf(out, static_cast<size_t>(out_len),
+                                      "%s\\crash\\runtime.log", exe);
+    return written >= 0 && written < out_len;
+#else
+    const int written = std::snprintf(out, static_cast<size_t>(out_len), "runtime.log");
+    return written >= 0 && written < out_len;
+#endif
+}
 
 static bool apply_runtime_log_folder(const char* folder, char* error, size_t error_size) {
 #ifdef _WIN32
@@ -338,7 +449,7 @@ static void font_init(SDL_Renderer* rend) {
     // 95 chars in a row: width=95*6, height=7
     const int AW = 95*6, AH = 7;
     SDL_Surface* s = SDL_CreateRGBSurfaceWithFormat(0, AW, AH, 32, SDL_PIXELFORMAT_RGBA32);
-    SDL_FillRect(s, NULL, 0x00000000);
+    SDL_FillRect(s, nullptr, 0x00000000);
     for (int ch = 0; ch < 95; ch++) {
         for (int row = 0; row < 7; row++) {
             uint8_t bits = kF[ch][row];
@@ -458,6 +569,289 @@ static void draw_dot(SDL_Renderer* rend, int cx, int cy, int r, Col c) {
                 SDL_RenderDrawPoint(rend, cx+x, cy+y);
 }
 
+// ── Input configuration and launcher controller discovery ─────────────────────
+
+static constexpr int kInputControlCount = 20;
+static const char* const kInputControlNames[kInputControlCount] = {
+    "a", "b", "x", "y", "start", "z", "l", "r",
+    "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+    "stick_up", "stick_down", "stick_left", "stick_right",
+    "cstick_up", "cstick_down", "cstick_left", "cstick_right"
+};
+static const char* const kInputControlLabels[kInputControlCount] = {
+    "A BUTTON", "B BUTTON", "X BUTTON", "Y BUTTON",
+    "START", "Z", "L TRIGGER", "R TRIGGER",
+    "D-PAD UP", "D-PAD DOWN", "D-PAD LEFT", "D-PAD RIGHT",
+    "STICK UP", "STICK DOWN", "STICK LEFT", "STICK RIGHT",
+    "C-STICK UP", "C-STICK DOWN", "C-STICK LEFT", "C-STICK RIGHT"
+};
+
+struct LauncherInputBindings {
+    std::array<std::string, kInputControlCount> keyboard;
+    std::array<std::string, kInputControlCount> gamepad;
+    std::vector<std::string> top_level_options; // Preserve glyphs/stick_deadzone from input.toml.
+};
+
+static LauncherInputBindings default_launcher_input_bindings() {
+    LauncherInputBindings b;
+    b.keyboard = {{
+        "Return|Z", "X|Backspace", "C", "V", "Space", "W", "Q", "E",
+        "Up", "Down", "Left", "Right",
+        "Up", "Down", "Left", "Right",
+        "Up", "Down", "Left", "Right"
+    }};
+    b.gamepad = {{
+        "A", "X", "B", "Y", "Start", "RB", "LT|LB", "RT",
+        "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right",
+        "Left Stick Up", "Left Stick Down", "Left Stick Left", "Left Stick Right",
+        "Right Stick Up", "Right Stick Down", "Right Stick Left", "Right Stick Right"
+    }};
+    return b;
+}
+
+static std::string input_trim(std::string s) {
+    const size_t first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    const size_t last = s.find_last_not_of(" \t\r\n");
+    return s.substr(first, last - first + 1);
+}
+
+static std::string input_parse_toml_value(std::string value) {
+    value = input_trim(value);
+    if (value.empty()) return {};
+    if (value.front() == '"') {
+        const size_t end = value.find_last_of('"');
+        if (end == 0 || end == std::string::npos) return {};
+        return value.substr(1, end - 1);
+    }
+    if (value.front() == '[') {
+        std::string joined;
+        size_t pos = 0;
+        while ((pos = value.find('"', pos)) != std::string::npos) {
+            const size_t end = value.find('"', pos + 1);
+            if (end == std::string::npos) break;
+            if (!joined.empty()) joined += '|';
+            joined += value.substr(pos + 1, end - pos - 1);
+            pos = end + 1;
+        }
+        return joined;
+    }
+    return {};
+}
+
+static void load_launcher_input_bindings(LauncherInputBindings& out) {
+    out = default_launcher_input_bindings();
+    char root[4096] = {};
+    if (!launcher_get_game_data_root(root, static_cast<int>(sizeof(root)))) return;
+    const std::filesystem::path path = std::filesystem::path(root) / "input.toml";
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return;
+
+    enum class Table { None, Keyboard, Gamepad };
+    Table table = Table::None;
+    std::string line;
+    while (std::getline(file, line)) {
+        line = input_trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        if (line.front() == '[' && line.back() == ']') {
+            const std::string name = input_trim(line.substr(1, line.size() - 2));
+            table = name == "keyboard" ? Table::Keyboard :
+                    name == "gamepad" ? Table::Gamepad : Table::None;
+            continue;
+        }
+        const size_t equals = line.find('=');
+        if (equals == std::string::npos) continue;
+        const std::string key = input_trim(line.substr(0, equals));
+        if (table == Table::None) {
+            if (key == "glyphs" || key == "stick_deadzone") out.top_level_options.push_back(line);
+            continue;
+        }
+        const std::string value = input_parse_toml_value(line.substr(equals + 1));
+        for (int i = 0; i < kInputControlCount; ++i) {
+            if (key != kInputControlNames[i]) continue;
+            if (table == Table::Keyboard) out.keyboard[i] = value;
+            else out.gamepad[i] = value;
+            break;
+        }
+    }
+}
+
+static bool save_launcher_input_bindings(const LauncherInputBindings& b, std::string& error) {
+    char root[4096] = {};
+    if (!launcher_get_game_data_root(root, static_cast<int>(sizeof(root)))) {
+        error = "The game-data folder is invalid.";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(root, ec);
+    if (ec) {
+        error = "Cannot create the game-data folder: " + ec.message();
+        return false;
+    }
+
+    const std::filesystem::path target = std::filesystem::path(root) / "input.toml";
+    const std::filesystem::path temporary = target.string() + ".tmp";
+    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+    if (!file) {
+        error = "Cannot write input.toml in the game-data folder.";
+        return false;
+    }
+
+    file << "# Cruise Navigator controller and keyboard bindings\n";
+    for (const std::string& option : b.top_level_options) file << option << "\n";
+    file << "\n[keyboard]\n";
+    for (int i = 0; i < kInputControlCount; ++i)
+        file << kInputControlNames[i] << " = \"" << b.keyboard[i] << "\"\n";
+    file << "\n[gamepad]\n";
+    for (int i = 0; i < kInputControlCount; ++i)
+        file << kInputControlNames[i] << " = \"" << b.gamepad[i] << "\"\n";
+    file.close();
+    if (!file) {
+        error = "Writing input.toml failed.";
+        std::filesystem::remove(temporary, ec);
+        return false;
+    }
+
+#ifdef _WIN32
+    if (!MoveFileExA(temporary.string().c_str(), target.string().c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        error = "Could not replace input.toml (Windows error " + std::to_string(GetLastError()) + ").";
+        std::filesystem::remove(temporary, ec);
+        return false;
+    }
+#else
+    std::filesystem::rename(temporary, target, ec);
+    if (ec) {
+        error = "Could not replace input.toml: " + ec.message();
+        std::filesystem::remove(temporary, ec);
+        return false;
+    }
+#endif
+    return true;
+}
+
+struct LauncherController {
+    SDL_GameController* handle = nullptr;
+    SDL_JoystickID instance = -1;
+    std::string name;
+};
+static std::vector<LauncherController> s_launcher_controllers;
+static int s_unmapped_joystick_count = 0;
+
+static void close_launcher_controllers() {
+    for (LauncherController& c : s_launcher_controllers)
+        if (c.handle) SDL_GameControllerClose(c.handle);
+    s_launcher_controllers.clear();
+}
+
+static bool open_launcher_controller(int device_index) {
+    if (device_index < 0 || device_index >= SDL_NumJoysticks()) return false;
+    if (!SDL_IsGameController(device_index)) return false;
+    SDL_GameController* handle = SDL_GameControllerOpen(device_index);
+    if (!handle) return false;
+    SDL_Joystick* joystick = SDL_GameControllerGetJoystick(handle);
+    if (!joystick) {
+        SDL_GameControllerClose(handle);
+        return false;
+    }
+    const SDL_JoystickID instance = SDL_JoystickInstanceID(joystick);
+    for (const LauncherController& existing : s_launcher_controllers) {
+        if (existing.instance == instance) {
+            SDL_GameControllerClose(handle);
+            return true;
+        }
+    }
+    const char* name = SDL_GameControllerName(handle);
+    s_launcher_controllers.push_back({handle, instance, name && *name ? name : "Game Controller"});
+    cn_log(0, "Controller detected: %s", s_launcher_controllers.back().name.c_str());
+    return true;
+}
+
+static void refresh_launcher_controllers() {
+    close_launcher_controllers();
+    s_unmapped_joystick_count = 0;
+    const int count = SDL_NumJoysticks();
+    for (int i = 0; i < count; ++i) {
+        if (!SDL_IsGameController(i)) {
+            ++s_unmapped_joystick_count;
+            continue;
+        }
+        open_launcher_controller(i);
+    }
+    if (count == 0) cn_log(0, "No controller detected by the launcher.");
+    else cn_log(0, "Controller scan complete: %d supported, %d without an SDL gamepad mapping.",
+                static_cast<int>(s_launcher_controllers.size()), s_unmapped_joystick_count);
+}
+
+static void remove_launcher_controller(SDL_JoystickID instance) {
+    for (size_t i = 0; i < s_launcher_controllers.size(); ++i) {
+        if (s_launcher_controllers[i].instance != instance) continue;
+        cn_log(1, "Controller disconnected: %s", s_launcher_controllers[i].name.c_str());
+        SDL_GameControllerClose(s_launcher_controllers[i].handle);
+        s_launcher_controllers.erase(s_launcher_controllers.begin() + static_cast<std::ptrdiff_t>(i));
+        return;
+    }
+}
+
+static const char* launcher_gamepad_button_name(Uint8 button) {
+    switch (button) {
+        case SDL_CONTROLLER_BUTTON_A: return "A";
+        case SDL_CONTROLLER_BUTTON_B: return "B";
+        case SDL_CONTROLLER_BUTTON_X: return "X";
+        case SDL_CONTROLLER_BUTTON_Y: return "Y";
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return "LB";
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return "RB";
+        case SDL_CONTROLLER_BUTTON_START: return "Start";
+        case SDL_CONTROLLER_BUTTON_BACK: return "Back";
+        case SDL_CONTROLLER_BUTTON_LEFTSTICK: return "L3";
+        case SDL_CONTROLLER_BUTTON_RIGHTSTICK: return "R3";
+        case SDL_CONTROLLER_BUTTON_DPAD_UP: return "D-pad Up";
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return "D-pad Down";
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return "D-pad Left";
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return "D-pad Right";
+        default: return nullptr;
+    }
+}
+
+static const char* launcher_gamepad_axis_name(Uint8 axis, Sint16 value) {
+    constexpr Sint16 threshold = 18000;
+    if (axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT && value > threshold) return "LT";
+    if (axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT && value > threshold) return "RT";
+    if (std::abs(static_cast<int>(value)) < threshold) return nullptr;
+    switch (axis) {
+        case SDL_CONTROLLER_AXIS_LEFTX: return value < 0 ? "Left Stick Left" : "Left Stick Right";
+        case SDL_CONTROLLER_AXIS_LEFTY: return value < 0 ? "Left Stick Up" : "Left Stick Down";
+        case SDL_CONTROLLER_AXIS_RIGHTX: return value < 0 ? "Right Stick Left" : "Right Stick Right";
+        case SDL_CONTROLLER_AXIS_RIGHTY: return value < 0 ? "Right Stick Up" : "Right Stick Down";
+        default: return nullptr;
+    }
+}
+
+static Btn launcher_input_rebind_button(int control) {
+    const int column = control / 10;
+    const int row = control % 10;
+    const int x = column == 0 ? 16 : 412;
+    const int y = 170 + row * 31;
+    return {x + 282, y + 1, 96, 27, false, false};
+}
+
+static std::string launcher_input_display_value(const std::string& value) {
+    if (value.empty()) return "UNBOUND";
+    if (value.size() <= 19) return value;
+    return value.substr(0, 16) + "...";
+}
+
+// ── End input configuration helpers ───────────────────────────────────────────
+
+
+// Preparation runs against the already-open launcher window; no second SDL window is created.
+static bool prepare_disc_in_launcher(const char* disc_image,
+                                     const char* game_root,
+                                     SDL_Window* window,
+                                     SDL_Renderer* renderer,
+                                     char* error_out,
+                                     int error_out_size);
+
 // ── Launcher UI ───────────────────────────────────────────────────────────────
 
 bool launcher_run(const char* default_path, char* out, int out_len) {
@@ -473,11 +867,11 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
 #ifdef _WIN32
     SDL_SetMainReady();
 #endif
-    if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK) < 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return false;
     }
 
-    const int W = 820, H = 540;
+    const int W = 820, H = 560;
     SDL_Window* win = SDL_CreateWindow(
         "Cruise Navigator — Mario Party 7",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -493,21 +887,93 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
     if (!rend) { SDL_DestroyWindow(win); SDL_QuitSubSystem(SDL_INIT_VIDEO); return false; }
     SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
     font_init(rend);
+    SDL_GameControllerEventState(SDL_ENABLE);
+    refresh_launcher_controllers();
 
     // Button layout
-    const int BTN_W = 160, BTN_H = 42;
-    const int LY = 236;
-    Btn browse_btn = {W - 180, 118, BTN_W, BTN_H, false, false};
-    Btn launch_btn = {W - 180, 170, BTN_W, BTN_H, false, false};
+    const int BTN_W = 160, BTN_H = 34;
+    const int LY = 286;
+    Btn browse_btn = {W - 180, 112, BTN_W, BTN_H, false, false};
+    Btn launch_btn = {W - 180, 153, BTN_W, BTN_H, false, false};
+    Btn game_folder_btn = {W - 180, 201, BTN_W, BTN_H, false, false};
     Btn log_folder_btn = {W - 180, LY + 3, BTN_W, 28, false, false};
+    Btn controls_btn = {W - 180, 238, BTN_W, BTN_H, false, false};
+
+    Btn gamepad_tab_btn = {20, 94, 126, 28, false, false};
+    Btn keyboard_tab_btn = {154, 94, 126, 28, false, false};
+    Btn scan_controllers_btn = {W - 180, 94, BTN_W, 28, false, false};
+    Btn back_controls_btn = {20, H - 46, 116, 28, false, false};
+    Btn reset_controls_btn = {W - 180, H - 46, BTN_W, 28, false, false};
+    bool show_controls = false;
+    bool gamepad_tab = true;
+    bool capture_active = false;
+    bool capture_is_gamepad = true;
+    int capture_control = -1;
+    LauncherInputBindings input_bindings = default_launcher_input_bindings();
+    std::string input_status = "Changes are saved to input.toml and apply next launch.";
+    std::array<Btn, kInputControlCount> input_rebind_buttons{};
+    for (int i = 0; i < kInputControlCount; ++i)
+        input_rebind_buttons[i] = launcher_input_rebind_button(i);
 
     bool running = true, result = false;
     float anim = 0.0f;
     Uint32 last_tick = SDL_GetTicks();
 
-    cn_log(0, "Cruise Navigator ready");
+    cn_log(0, "Cruise Navigator ready - portable mode");
+    cn_log(0, "Game data folder: %s", s_game_folder);
     if (iso_ok)  cn_log(0, "Last disc: %s", iso);
     else         cn_log(0, "Select your Mario Party 7 disc image to begin");
+
+    auto launch_selected_game = [&]() -> bool {
+        char game_root[4096] = {};
+        if (!launcher_get_game_data_root(game_root, static_cast<int>(sizeof(game_root)))) {
+            cn_log(2, "The selected game-data folder path is too long or invalid.");
+            return false;
+        }
+
+        const std::filesystem::path image_path(iso);
+        const std::filesystem::path data_root(game_root);
+        if (!mp7_disc_cache_is_current(image_path, data_root)) {
+#ifdef _WIN32
+            char message[4608] = {};
+            std::snprintf(message, sizeof(message),
+                          "Cruise Navigator needs to prepare Mario Party 7 game files.\\n\\n"
+                          "Destination:\\n%s\\n\\n"
+                          "Press OK to begin. The launcher will stay open and show the current file, "
+                          "progress bar, and live log.",
+                          game_root);
+            HWND dialog_owner = GetActiveWindow();
+            if (!dialog_owner) dialog_owner = GetForegroundWindow();
+            cn_log(0, "Waiting for confirmation to prepare game data.");
+            const int answer = MessageBoxA(dialog_owner, message, "Cruise Navigator - Prepare Game",
+                                           MB_OKCANCEL | MB_ICONINFORMATION);
+            SDL_RestoreWindow(win);
+            SDL_ShowWindow(win);
+            SDL_RaiseWindow(win);
+            if (answer != IDOK) {
+                cn_log(0, "Game-data preparation cancelled by user.");
+                return false;
+            }
+            cn_log(0, "Preparation confirmed; keeping launcher window active.");
+#endif
+        }
+
+        char error[4096] = {};
+        if (!prepare_disc_in_launcher(iso, game_root, win, rend, error, static_cast<int>(sizeof(error)))) {
+            if (error[0]) {
+                cn_log(2, "Game-data preparation failed: %s", error);
+            } else {
+                cn_log(0, "Returned to launcher without starting the game.");
+            }
+            return false;
+        }
+
+        strncpy(s_saved, iso, sizeof(s_saved) - 1);
+        s_saved[sizeof(s_saved) - 1] = 0;
+        cfg_save_config();
+        cn_log(0, "Game data ready. Starting Mario Party 7...");
+        return true;
+    };
 
     while (running) {
         Uint32 now = SDL_GetTicks();
@@ -518,18 +984,147 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         SDL_GetMouseState(&mx, &my);
         browse_btn.hovered = btn_hit(browse_btn, mx, my);
         launch_btn.hovered = iso_ok && btn_hit(launch_btn, mx, my);
+        game_folder_btn.hovered = btn_hit(game_folder_btn, mx, my);
         log_folder_btn.hovered = btn_hit(log_folder_btn, mx, my);
+        controls_btn.hovered = btn_hit(controls_btn, mx, my);
+        gamepad_tab_btn.hovered = btn_hit(gamepad_tab_btn, mx, my);
+        keyboard_tab_btn.hovered = btn_hit(keyboard_tab_btn, mx, my);
+        scan_controllers_btn.hovered = btn_hit(scan_controllers_btn, mx, my);
+        back_controls_btn.hovered = btn_hit(back_controls_btn, mx, my);
+        reset_controls_btn.hovered = btn_hit(reset_controls_btn, mx, my);
+        for (int i = 0; i < kInputControlCount; ++i)
+            input_rebind_buttons[i].hovered = btn_hit(input_rebind_buttons[i], mx, my);
 
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT) {
+                running = false;
+                continue;
+            }
+            if (e.type == SDL_CONTROLLERDEVICEADDED) {
+                open_launcher_controller(e.cdevice.which);
+            } else if (e.type == SDL_CONTROLLERDEVICEREMOVED) {
+                remove_launcher_controller(e.cdevice.which);
+            }
+
+            if (show_controls) {
+                if (capture_active) {
+                    if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+                        capture_active = false;
+                        capture_control = -1;
+                        input_status = "Binding capture cancelled.";
+                        continue;
+                    }
+                    if (capture_is_gamepad && e.type == SDL_CONTROLLERBUTTONDOWN) {
+                        const char* name = launcher_gamepad_button_name(e.cbutton.button);
+                        if (name && capture_control >= 0) {
+                            const std::string previous = input_bindings.gamepad[capture_control];
+                            input_bindings.gamepad[capture_control] = name;
+                            std::string error;
+                            if (save_launcher_input_bindings(input_bindings, error)) {
+                                input_status = std::string(kInputControlLabels[capture_control]) + " bound to " + name + ".";
+                            } else {
+                                input_bindings.gamepad[capture_control] = previous;
+                                input_status = "Save failed: " + error;
+                            }
+                            capture_active = false;
+                            capture_control = -1;
+                        }
+                        continue;
+                    }
+                    if (capture_is_gamepad && e.type == SDL_CONTROLLERAXISMOTION) {
+                        const char* name = launcher_gamepad_axis_name(e.caxis.axis, e.caxis.value);
+                        if (name && capture_control >= 0) {
+                            const std::string previous = input_bindings.gamepad[capture_control];
+                            input_bindings.gamepad[capture_control] = name;
+                            std::string error;
+                            if (save_launcher_input_bindings(input_bindings, error)) {
+                                input_status = std::string(kInputControlLabels[capture_control]) + " bound to " + name + ".";
+                            } else {
+                                input_bindings.gamepad[capture_control] = previous;
+                                input_status = "Save failed: " + error;
+                            }
+                            capture_active = false;
+                            capture_control = -1;
+                        }
+                        continue;
+                    }
+                    if (!capture_is_gamepad && e.type == SDL_KEYDOWN && !e.key.repeat) {
+                        const SDL_Scancode scancode = e.key.keysym.scancode;
+                        if (scancode != SDL_SCANCODE_UNKNOWN &&
+                            scancode != SDL_SCANCODE_F1 && scancode != SDL_SCANCODE_F10 &&
+                            capture_control >= 0) {
+                            const char* name = SDL_GetScancodeName(scancode);
+                            if (name && *name) {
+                                const std::string previous = input_bindings.keyboard[capture_control];
+                                input_bindings.keyboard[capture_control] = name;
+                                std::string error;
+                                if (save_launcher_input_bindings(input_bindings, error)) {
+                                    input_status = std::string(kInputControlLabels[capture_control]) + " bound to " + name + ".";
+                                } else {
+                                    input_bindings.keyboard[capture_control] = previous;
+                                    input_status = "Save failed: " + error;
+                                }
+                                capture_active = false;
+                                capture_control = -1;
+                            }
+                        }
+                        continue;
+                    }
+                } else {
+                    if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_ESCAPE) {
+                        show_controls = false;
+                        continue;
+                    }
+                    if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+                        if (btn_hit(back_controls_btn, e.button.x, e.button.y)) {
+                            show_controls = false;
+                        } else if (btn_hit(gamepad_tab_btn, e.button.x, e.button.y)) {
+                            gamepad_tab = true;
+                            input_status = "Select a control and press a controller button or move a stick.";
+                        } else if (btn_hit(keyboard_tab_btn, e.button.x, e.button.y)) {
+                            gamepad_tab = false;
+                            input_status = "Select a control and press the keyboard key to assign.";
+                        } else if (btn_hit(scan_controllers_btn, e.button.x, e.button.y)) {
+                            refresh_launcher_controllers();
+                        } else if (btn_hit(reset_controls_btn, e.button.x, e.button.y)) {
+                            const std::vector<std::string> preserved_options = input_bindings.top_level_options;
+                            input_bindings = default_launcher_input_bindings();
+                            input_bindings.top_level_options = preserved_options;
+                            std::string error;
+                            if (save_launcher_input_bindings(input_bindings, error))
+                                input_status = "Default keyboard and controller bindings restored.";
+                            else
+                                input_status = "Save failed: " + error;
+                        } else {
+                            for (int i = 0; i < kInputControlCount; ++i) {
+                                if (!btn_hit(input_rebind_buttons[i], e.button.x, e.button.y)) continue;
+                                capture_active = true;
+                                capture_is_gamepad = gamepad_tab;
+                                capture_control = i;
+                                input_status = std::string("Waiting for ") +
+                                    (gamepad_tab ? "a controller input for " : "a keyboard key for ") +
+                                    kInputControlLabels[i] + "...";
+                                break;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
             switch (e.type) {
-            case SDL_QUIT: running = false; break;
             case SDL_KEYDOWN:
                 if (e.key.keysym.sym == SDLK_ESCAPE) { running = false; }
-                else if (e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER)
-                    { if (iso_ok) { result = true; running = false; } }
+                else if (e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER) {
+                    if (iso_ok && launch_selected_game()) { result = true; running = false; }
+                }
                 else if (e.key.keysym.sym == SDLK_b || e.key.keysym.sym == SDLK_o)
                     goto do_browse;
+                else if (e.key.keysym.sym == SDLK_c) {
+                    load_launcher_input_bindings(input_bindings);
+                    show_controls = true;
+                }
                 break;
             case SDL_MOUSEBUTTONDOWN:
                 if (e.button.button == SDL_BUTTON_LEFT) {
@@ -540,7 +1135,26 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
                             cn_log(iso_ok?0:2, iso_ok?"Disc selected: %s":"Cannot read: %s", iso);
                         }
                     } else if (iso_ok && btn_hit(launch_btn, e.button.x, e.button.y)) {
-                        result = true; running = false;
+                        if (launch_selected_game()) { result = true; running = false; }
+                    } else if (btn_hit(game_folder_btn, e.button.x, e.button.y)) {
+#ifdef _WIN32
+                        char selected_folder[1024] = {};
+                        if (choose_game_folder(selected_folder, sizeof(selected_folder))) {
+                            strncpy(s_game_folder, selected_folder, sizeof(s_game_folder) - 1);
+                            s_game_folder[sizeof(s_game_folder) - 1] = 0;
+                            s_game_folder_portable = false;
+                            cfg_save_config();
+                            cn_log(0, "Game data folder changed to: %s", s_game_folder);
+                        }
+#else
+                        cn_log(1, "Game data folder selection is currently supported on Windows builds.");
+#endif
+                    } else if (btn_hit(controls_btn, e.button.x, e.button.y)) {
+                        load_launcher_input_bindings(input_bindings);
+                        refresh_launcher_controllers();
+                        gamepad_tab = true;
+                        show_controls = true;
+                        input_status = "Select a control and press a controller button or move a stick.";
                     } else if (btn_hit(log_folder_btn, e.button.x, e.button.y)) {
 #ifdef _WIN32
                         char selected_folder[MAX_PATH] = {};
@@ -566,6 +1180,79 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
             }
         }
 
+        if (show_controls) {
+            draw_bg(rend, W, H, anim);
+            fill_rect(rend, 0, 0, W, 5, C_GOLD);
+            SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(rend, C_PANEL.r, C_PANEL.g, C_PANEL.b, 225);
+            SDL_Rect header = {0, 5, W, 70};
+            SDL_RenderFillRect(rend, &header);
+            SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
+            draw_str(rend, 24, 18, "INPUT CONFIGURATION", C_GOLD, 3);
+            draw_str(rend, 24, 50, "Controller and keyboard bindings for Mario Party 7", C_DIM, 1);
+
+            SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
+            SDL_SetRenderDrawColor(rend, 8, 18, 34, 220);
+            SDL_Rect panel = {12, 82, W - 24, H - 140};
+            SDL_RenderFillRect(rend, &panel);
+            SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
+            draw_rect(rend, 12, 82, W - 24, H - 140, C_BORDER);
+
+            draw_btn(rend, gamepad_tab_btn, "GAMEPAD", gamepad_tab ? C_TEAL : C_PANEL,
+                     gamepad_tab ? C_DARK : C_WHITE, 1);
+            draw_btn(rend, keyboard_tab_btn, "KEYBOARD", !gamepad_tab ? C_TEAL : C_PANEL,
+                     !gamepad_tab ? C_DARK : C_WHITE, 1);
+            draw_btn(rend, scan_controllers_btn, "SCAN CONTROLLERS", C_PANEL, C_WHITE, 1);
+
+            char device_line[180] = {};
+            if (!s_launcher_controllers.empty()) {
+                std::snprintf(device_line, sizeof(device_line), "CONNECTED: %s",
+                              s_launcher_controllers.front().name.c_str());
+                if (s_launcher_controllers.size() > 1) {
+                    char extra[48] = {};
+                    std::snprintf(extra, sizeof(extra), "  (+%d more)", int(s_launcher_controllers.size()) - 1);
+                    std::strncat(device_line, extra, sizeof(device_line) - std::strlen(device_line) - 1);
+                }
+            } else if (s_unmapped_joystick_count > 0) {
+                std::snprintf(device_line, sizeof(device_line),
+                              "FOUND %d JOYSTICK(S), BUT SDL2 HAS NO GAMEPAD MAPPING FOR THEM",
+                              s_unmapped_joystick_count);
+            } else {
+                std::snprintf(device_line, sizeof(device_line), "NO SUPPORTED CONTROLLER DETECTED - CONNECT ONE AND SCAN");
+            }
+            draw_str(rend, 22, 130, device_line, s_launcher_controllers.empty() ? C_WARN : C_GREEN, 1);
+
+            draw_str(rend, 24, 151, "GAMECUBE CONTROL", C_TEAL, 1);
+            draw_str(rend, 174, 151, "CURRENT BINDING", C_TEAL, 1);
+            draw_str(rend, 306, 151, "ACTION", C_TEAL, 1);
+            draw_str(rend, 420, 151, "GAMECUBE CONTROL", C_TEAL, 1);
+            draw_str(rend, 570, 151, "CURRENT BINDING", C_TEAL, 1);
+            draw_str(rend, 702, 151, "ACTION", C_TEAL, 1);
+
+            for (int i = 0; i < kInputControlCount; ++i) {
+                const Btn& button = input_rebind_buttons[i];
+                const int column_x = (i / 10 == 0) ? 16 : 412;
+                const int row_y = 170 + (i % 10) * 31;
+                fill_rect(rend, column_x, row_y, 382, 29,
+                          capture_active && capture_control == i ? Col{75, 62, 24, 245} : Col{12, 27, 48, 220});
+                draw_rect(rend, column_x, row_y, 382, 29, C_BORDER);
+                draw_str(rend, column_x + 8, row_y + 10, kInputControlLabels[i], C_WHITE, 1);
+                const std::string& binding = gamepad_tab ? input_bindings.gamepad[i] : input_bindings.keyboard[i];
+                const std::string shown = launcher_input_display_value(binding);
+                draw_str(rend, column_x + 126, row_y + 10, shown.c_str(), binding.empty() ? C_WARN : C_DIM, 1);
+                draw_btn(rend, button, capture_active && capture_control == i ? "WAITING" : "REMAP",
+                         capture_active && capture_control == i ? C_WARN : C_PANEL,
+                         capture_active && capture_control == i ? C_DARK : C_WHITE, 1);
+            }
+
+            draw_str(rend, 22, 492, input_status.c_str(), capture_active ? C_WARN : C_GOLD, 1);
+            draw_str(rend, 22, 505, "Changes are saved to MP7/input.toml and apply the next time you launch the game.", C_DIM, 1);
+            draw_btn(rend, back_controls_btn, "BACK", C_PANEL, C_WHITE, 1);
+            draw_btn(rend, reset_controls_btn, "RESET DEFAULTS", C_PANEL, C_WHITE, 1);
+            SDL_RenderPresent(rend);
+            continue;
+        }
+
         // ── Draw ────────────────────────────────────────────────────────────
         draw_bg(rend, W, H, anim);
 
@@ -587,11 +1274,12 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         // Title - large
         draw_str(rend, 72, 14, "Cruise Navigator", C_GOLD, 3);
         draw_str(rend, 72, 46, "Mario Party 7 Recompiled  |  GP7E01  |  v0.1-alpha", C_DIM, 1);
+        draw_str(rend, W - 112, 18, "PORTABLE", C_GREEN, 1);
 
         // ── ROM Panel ──
         SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
         SDL_SetRenderDrawColor(rend, 16, 32, 60, 210);
-        SDL_Rect rom_r = {12, 88, W-24, 136};
+        SDL_Rect rom_r = {12, 88, W-24, 160};
         SDL_RenderFillRect(rend, &rom_r);
         SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
         draw_rect(rend, 12, 88, W-24, 136, C_BORDER);
@@ -621,18 +1309,39 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         }
         draw_str(rend, 32, 119, disp, iso_ok ? C_GREEN : C_DIM, 1);
 
-        // Status indicator
-        draw_dot(rend, 36, 162, 5, iso_ok ? C_GREEN : C_RED);
-        draw_str(rend, 46, 157, iso_ok
+        // Disc status and launch action
+        draw_dot(rend, 36, 165, 5, iso_ok ? C_GREEN : C_RED);
+        draw_str(rend, 46, 160, iso_ok
             ? "Ready  -  GP7E01 (Mario Party 7, USA)"
             : "Select a raw .iso or .gcm file",
             iso_ok ? C_GREEN : C_WARN, 1);
+
+        // The selected folder is the portable data root; game_files is created inside it.
+        draw_str(rend, 24, 189, "GAME DATA LOCATION", C_TEAL, 1);
+        draw_str(rend, 164, 189, "(game_files will be created inside)", C_DIM, 1);
+        SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(rend, 5, 12, 25, 180);
+        SDL_Rect game_folder_r = {24, 204, W - 24 - BTN_W - 32, 30};
+        SDL_RenderFillRect(rend, &game_folder_r);
+        draw_rect(rend, game_folder_r.x, game_folder_r.y, game_folder_r.w, game_folder_r.h, C_BORDER);
+        SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
+
+        char folder_disp[112] = {};
+        const size_t folder_len = strlen(s_game_folder);
+        if (folder_len > 92) {
+            snprintf(folder_disp, sizeof(folder_disp), "...%s", s_game_folder + folder_len - 89);
+        } else {
+            snprintf(folder_disp, sizeof(folder_disp), "%s", s_game_folder);
+        }
+        draw_str(rend, 32, 214, folder_disp, C_WHITE, 1);
 
         // Buttons
         draw_btn(rend, browse_btn, "Browse...", C_PANEL, C_WHITE, 2);
         Col lc = iso_ok ? C_GREEN : C_BORDER;
         Col lf = iso_ok ? C_DARK  : C_DIM;
         draw_btn(rend, launch_btn, iso_ok ? "Launch!" : "No disc", lc, lf, 2);
+        draw_btn(rend, game_folder_btn, "CHOOSE FOLDER", C_PANEL, C_WHITE, 1);
+        draw_btn(rend, controls_btn, "CONTROLS", C_TEAL, C_DARK, 1);
 
         // ── Log panel ──
         SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
@@ -678,7 +1387,7 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         SDL_Rect bot_r = {0, H-36, W, 36};
         SDL_RenderFillRect(rend, &bot_r);
         SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
-        draw_str(rend, 16, H-26, "[B] Browse   [Enter] Launch   [Esc] Quit   [Log Output] Change Folder", C_DIM, 1);
+        draw_str(rend, 16, H-26, "[B] Browse   [Enter] Launch   [C] Controls   [Esc] Quit", C_DIM, 1);
         // Version right-aligned
         const char* ver = "Cruise Navigator v0.1";
         draw_str(rend, W - str_w(ver, 1) - 16, H-26, ver, C_BORDER, 1);
@@ -687,9 +1396,10 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
     }
 
     if (g_font_tex) { SDL_DestroyTexture(g_font_tex); g_font_tex = NULL; }
+    close_launcher_controllers();
     SDL_DestroyRenderer(rend);
     SDL_DestroyWindow(win);
-    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK | SDL_INIT_VIDEO);
 
     if (result && iso[0]) {
         strncpy(out, iso, out_len-1); out[out_len-1] = 0;
@@ -698,6 +1408,368 @@ bool launcher_run(const char* default_path, char* out, int out_len) {
         cn_log(0, "Launching: %s", out);
     }
     return result;
+}
+
+
+// ── First-run disc preparation progress window ────────────────────────────────
+
+struct DiscProgressView {
+    SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
+    bool finished = false;
+    bool failed = false;
+    Uint32 last_tick = 0;
+    float animation = 0.0f;
+    uint64_t bytes_completed = 0;
+    uint64_t bytes_total = 0;
+    size_t files_completed = 0;
+    size_t files_total = 0;
+    std::string stage = "Starting";
+    std::string current_file;
+    std::string last_logged_stage;
+    std::string last_logged_file;
+    std::string error;
+};
+
+struct DiscPreparationShared {
+    std::mutex mutex;
+    bool done = false;
+    bool succeeded = false;
+    bool extracted_now = false;
+    uint64_t bytes_completed = 0;
+    uint64_t bytes_total = 0;
+    size_t files_completed = 0;
+    size_t files_total = 0;
+    std::string stage = "Starting";
+    std::string current_file;
+    std::string error;
+};
+
+static void render_disc_progress(DiscProgressView& view) {
+    if (!view.renderer) return;
+
+    const int W = 820, H = 560;
+    const Uint32 now = SDL_GetTicks();
+    if (view.last_tick) view.animation += (now - view.last_tick) * 0.001f;
+    view.last_tick = now;
+
+    SDL_Renderer* rend = view.renderer;
+    draw_bg(rend, W, H, view.animation);
+    fill_rect(rend, 0, 0, W, 5, C_GOLD);
+
+    SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(rend, C_PANEL.r, C_PANEL.g, C_PANEL.b, 225);
+    SDL_Rect header = {0, 5, W, 76};
+    SDL_RenderFillRect(rend, &header);
+    SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_NONE);
+
+    draw_str(rend, 24, 18, "CRUISE NAVIGATOR", C_GOLD, 2);
+    draw_str(rend, 24, 48, "PREPARING MARIO PARTY 7", C_WHITE, 1);
+    draw_str(rend, W - 130, 28, view.failed ? "FAILED" : (view.finished ? "READY" : "WORKING"),
+             view.failed ? C_RED : C_GREEN, 1);
+
+    fill_rounded(rend, 18, 96, W - 36, 154, 10, C_PANEL);
+    draw_rect(rend, 18, 96, W - 36, 154, C_BORDER);
+    draw_str(rend, 34, 112, "CURRENT OPERATION", C_TEAL, 1);
+
+    char stage_text[160] = {};
+    std::snprintf(stage_text, sizeof(stage_text), "%s", view.stage.c_str());
+    draw_str(rend, 34, 132, stage_text, view.failed ? C_RED : C_WHITE, 2);
+
+    draw_str(rend, 34, 169, "CURRENT FILE", C_DIM, 1);
+    char file_text[116] = {};
+    if (view.current_file.size() > 108) {
+        std::snprintf(file_text, sizeof(file_text), "...%s",
+                      view.current_file.c_str() + view.current_file.size() - 105);
+    } else {
+        std::snprintf(file_text, sizeof(file_text), "%s",
+                      view.current_file.empty() ? "Preparing disc file table..." : view.current_file.c_str());
+    }
+    draw_str(rend, 34, 185, file_text, C_WHITE, 1);
+
+    double ratio = 0.0;
+    if (view.bytes_total > 0) {
+        ratio = static_cast<double>(view.bytes_completed) / static_cast<double>(view.bytes_total);
+    } else if (view.files_total > 0) {
+        ratio = static_cast<double>(view.files_completed) / static_cast<double>(view.files_total);
+    } else if (view.finished && !view.failed) {
+        ratio = 1.0;
+    }
+    if (ratio < 0.0) ratio = 0.0;
+    if (ratio > 1.0) ratio = 1.0;
+    const unsigned percent = static_cast<unsigned>(ratio * 100.0);
+
+    fill_rounded(rend, 24, 270, W - 48, 30, 8, C_DARK);
+    draw_rect(rend, 24, 270, W - 48, 30, C_BORDER);
+    const int bar_width = static_cast<int>((W - 52) * ratio);
+    if (bar_width > 0) fill_rect(rend, 26, 272, bar_width, 26, C_TEAL);
+
+    char progress_text[256] = {};
+    const double copied_mb = static_cast<double>(view.bytes_completed) / (1024.0 * 1024.0);
+    const double total_mb = static_cast<double>(view.bytes_total) / (1024.0 * 1024.0);
+    std::snprintf(progress_text, sizeof(progress_text),
+                  "%u%%   |   %.1f / %.1f MB   |   %zu / %zu files",
+                  percent, copied_mb, total_mb, view.files_completed, view.files_total);
+    draw_str(rend, 28, 310, progress_text, C_GOLD, 1);
+
+    fill_rounded(rend, 18, 344, W - 36, 166, 10, C_DARK);
+    draw_rect(rend, 18, 344, W - 36, 166, C_BORDER);
+    draw_str(rend, 32, 356, "LIVE LOG", C_TEAL, 1);
+
+    const int visible = 10;
+    const int start = s_log_head >= visible ? s_log_head - visible : 0;
+    int drawn = 0;
+    for (int index = start; index < s_log_head && drawn < visible; ++index) {
+        const CnLine* line = &s_log[index % CN_LOG_MAX];
+        Col color = C_DIM;
+        if (line->level == 2) color = C_RED;
+        else if (line->level == 1) color = C_WARN;
+        draw_str(rend, 32, 376 + drawn * 12, line->text, color, 1);
+        ++drawn;
+    }
+    if (drawn == 0) draw_str(rend, 32, 376, "Waiting for disc preparation...", C_DIM, 1);
+
+    const char* hint = view.failed
+        ? "Preparation failed - press Enter to return to launcher."
+        : (view.finished
+            ? "Preparation complete - press ENTER to launch, ESC to return."
+            : "Preparing game data - the launcher will remain open.");
+    draw_str(rend, 22, H - 26, hint, view.failed ? C_RED : C_DIM, 1);
+    SDL_RenderPresent(rend);
+}
+
+static void update_disc_progress(void* user_data,
+                                 const char* stage,
+                                 uint64_t completed_bytes,
+                                 uint64_t total_bytes,
+                                 size_t completed_files,
+                                 size_t total_files,
+                                 const char* current_file) {
+    DiscPreparationShared* shared = static_cast<DiscPreparationShared*>(user_data);
+    if (!shared) return;
+
+    // The worker thread only copies progress data. All SDL drawing and event
+    // handling stays on the launcher's main/UI thread.
+    std::lock_guard<std::mutex> lock(shared->mutex);
+    shared->stage = stage ? stage : "Preparing game data";
+    shared->bytes_completed = completed_bytes;
+    shared->bytes_total = total_bytes;
+    shared->files_completed = completed_files;
+    shared->files_total = total_files;
+    shared->current_file = current_file ? current_file : "";
+}
+
+static void copy_progress_state(DiscProgressView& view, DiscPreparationShared& shared) {
+    std::lock_guard<std::mutex> lock(shared.mutex);
+    view.stage = shared.stage;
+    view.bytes_completed = shared.bytes_completed;
+    view.bytes_total = shared.bytes_total;
+    view.files_completed = shared.files_completed;
+    view.files_total = shared.files_total;
+    view.current_file = shared.current_file;
+}
+
+static bool prepare_disc_in_launcher(const char* disc_image,
+                                     const char* game_root,
+                                     SDL_Window* window,
+                                     SDL_Renderer* renderer,
+                                     char* error_out,
+                                     int error_out_size) {
+    if (error_out && error_out_size > 0) error_out[0] = 0;
+    if (!disc_image || !disc_image[0] || !game_root || !game_root[0] || !window || !renderer) {
+        if (error_out && error_out_size > 0) {
+            std::snprintf(error_out, static_cast<size_t>(error_out_size),
+                          "The disc image, destination, or launcher window is missing.");
+        }
+        return false;
+    }
+
+    const std::filesystem::path image_path(disc_image);
+    const std::filesystem::path data_root(game_root);
+    const bool already_prepared = mp7_disc_cache_is_current(image_path, data_root);
+
+    DiscProgressView view;
+    view.window = window;
+    view.renderer = renderer;
+    view.last_tick = SDL_GetTicks();
+
+    bool succeeded = already_prepared;
+    bool extracted_now = false;
+    std::string preparation_error;
+
+    if (already_prepared) {
+        cn_log(0, "Game-data cache is already prepared: %s", game_root);
+        view.stage = "Game data already prepared";
+        view.bytes_completed = 1;
+        view.bytes_total = 1;
+        view.files_completed = 1;
+        view.files_total = 1;
+        view.current_file = "Cached game files are ready.";
+    } else {
+        DiscPreparationShared shared;
+    SDL_SetWindowTitle(window, "Cruise Navigator - Preparing Mario Party 7");
+    cn_log(0, "Preparing Mario Party 7 game files from: %s", disc_image);
+    cn_log(0, "Destination: %s", game_root);
+
+    std::thread worker([&]() {
+        bool extracted = false;
+        std::string error;
+        bool succeeded = false;
+        try {
+            succeeded = mp7_prepare_disc_files(image_path, data_root, &extracted,
+                                               &error, update_disc_progress, &shared);
+        } catch (const std::exception& exception) {
+            error = std::string("Unexpected error during disc preparation: ") + exception.what();
+        } catch (...) {
+            error = "Unknown exception during disc preparation.";
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(shared.mutex);
+            shared.succeeded = succeeded;
+            shared.extracted_now = extracted;
+            shared.error = error;
+            shared.done = true;
+            if (!succeeded && shared.stage != "Preparation failed") {
+                shared.stage = "Preparation failed";
+                shared.current_file = error;
+            }
+            if (succeeded) {
+                shared.stage = "Preparation complete";
+                shared.bytes_completed = shared.bytes_total;
+                shared.files_completed = shared.files_total;
+                shared.current_file = extracted
+                    ? "Game files are ready. Starting Mario Party 7..."
+                    : "Existing game-data cache is ready.";
+            }
+        }
+    });
+
+    while (true) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_QUIT ||
+                (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE)) {
+                // Do not destroy the launcher while the background operation owns
+                // the preparation state. Finish the task and then return control.
+            }
+        }
+
+        copy_progress_state(view, shared);
+        if (view.stage != view.last_logged_stage) {
+            cn_log(0, "[prepare] %s", view.stage.c_str());
+            view.last_logged_stage = view.stage;
+        }
+        if (!view.current_file.empty() && view.current_file != view.last_logged_file &&
+            (view.files_completed == 0 || view.files_completed % 25 == 0 ||
+             view.files_completed == view.files_total)) {
+            cn_log(0, "[disc] %s (%zu/%zu)", view.current_file.c_str(),
+                   view.files_completed, view.files_total);
+            view.last_logged_file = view.current_file;
+        }
+
+        render_disc_progress(view);
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(shared.mutex);
+            done = shared.done;
+        }
+        // A Windows exception can terminate the worker thread without unwinding
+        // through its C++ lambda (for example, a stack overflow). Detect that
+        // case so the launcher does not wait forever for shared.done.
+        if (!done && WaitForSingleObject(worker.native_handle(), 0) == WAIT_OBJECT_0) {
+            std::lock_guard<std::mutex> lock(shared.mutex);
+            if (!shared.done) {
+                shared.succeeded = false;
+                shared.error =
+                    "The disc-preparation worker stopped unexpectedly. Check crash/runtime.log for details.";
+                shared.stage = "Preparation worker stopped";
+                shared.current_file = shared.error;
+                shared.done = true;
+            }
+            done = true;
+        }
+        if (done) break;
+        SDL_Delay(16);
+    }
+
+    worker.join();
+    {
+        std::lock_guard<std::mutex> lock(shared.mutex);
+        succeeded = shared.succeeded;
+        extracted_now = shared.extracted_now;
+        preparation_error = shared.error;
+        view.stage = shared.stage;
+        view.bytes_completed = shared.bytes_completed;
+        view.bytes_total = shared.bytes_total;
+        view.files_completed = shared.files_completed;
+        view.files_total = shared.files_total;
+        view.current_file = shared.current_file;
+    }
+
+    }
+
+    view.finished = true;
+    view.failed = !succeeded;
+    if (succeeded) {
+        view.stage = already_prepared ? "Game data already prepared" : "Preparation complete";
+        view.current_file = already_prepared
+            ? "Cached game files are ready."
+            : (extracted_now
+                ? "Game files are prepared. You can now launch Mario Party 7."
+                : "Existing game-data cache is ready.");
+        cn_log(0, "Game data preparation completed successfully.");
+    } else {
+        view.stage = "Preparation failed";
+        view.error = preparation_error;
+        view.current_file = preparation_error;
+        cn_log(2, "Disc preparation failed: %s",
+               preparation_error.empty() ? "Unknown preparation error." : preparation_error.c_str());
+    }
+    render_disc_progress(view);
+
+    // Keep the same launcher window open until the user chooses what to do.
+    bool finished_interaction = false;
+    bool launch_game = false;
+    while (!finished_interaction) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_KEYDOWN) {
+                if (succeeded && (event.key.keysym.sym == SDLK_RETURN ||
+                                  event.key.keysym.sym == SDLK_KP_ENTER)) {
+                    launch_game = true;
+                    finished_interaction = true;
+                } else if (event.key.keysym.sym == SDLK_ESCAPE ||
+                           (!succeeded && (event.key.keysym.sym == SDLK_RETURN ||
+                                           event.key.keysym.sym == SDLK_KP_ENTER))) {
+                    finished_interaction = true;
+                }
+            } else if (event.type == SDL_MOUSEBUTTONDOWN &&
+                       event.button.button == SDL_BUTTON_LEFT) {
+                if (succeeded) {
+                    launch_game = true;
+                    finished_interaction = true;
+                } else {
+                    finished_interaction = true;
+                }
+            } else if (event.type == SDL_QUIT ||
+                       (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE)) {
+                finished_interaction = true;
+                launch_game = false;
+            }
+        }
+        if (!finished_interaction) {
+            render_disc_progress(view);
+            SDL_Delay(16);
+        }
+    }
+
+    SDL_SetWindowTitle(window, "Cruise Navigator - Mario Party 7");
+    if (!succeeded && error_out && error_out_size > 0) {
+        std::snprintf(error_out, static_cast<size_t>(error_out_size), "%s",
+                      preparation_error.c_str());
+    }
+    return succeeded && launch_game;
 }
 
 // ── Windows entry / diagnostic redirect ──────────────────────────────────────
@@ -942,11 +2014,43 @@ static bool redirect_runtime_log() {
     return true;
 }
 
+static LONG WINAPI cruise_unhandled_exception_filter(EXCEPTION_POINTERS* exception_info) {
+    const DWORD code = exception_info && exception_info->ExceptionRecord
+        ? exception_info->ExceptionRecord->ExceptionCode : 0;
+    void* address = exception_info && exception_info->ExceptionRecord
+        ? exception_info->ExceptionRecord->ExceptionAddress : nullptr;
+
+    char log_path[MAX_PATH * 2] = {};
+    if (s_active_log_dir[0]) {
+        std::snprintf(log_path, sizeof(log_path), "%s\\runtime.log", s_active_log_dir);
+    } else {
+        std::snprintf(log_path, sizeof(log_path), "runtime.log");
+    }
+
+    char message[2048] = {};
+    std::snprintf(message, sizeof(message),
+                  "Cruise Navigator encountered an unhandled Windows exception.\n\n"
+                  "Exception code: 0x%08lX\n"
+                  "Instruction address: %p\n\n"
+                  "The failing thread was stopped. The launcher may remain open, but this operation cannot continue.\n"
+                  "Diagnostic log:\n%s",
+                  static_cast<unsigned long>(code), address, log_path);
+
+    if (stderr) {
+        std::fprintf(stderr, "[fatal] %s\n", message);
+        std::fflush(stderr);
+    }
+    MessageBoxA(nullptr, message, "Cruise Navigator - Fatal Error",
+                MB_OK | MB_ICONERROR | MB_SYSTEMMODAL);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 extern int main(int argc, char** argv);
 extern int __argc; extern char** __argv;
 int WINAPI WinMain(HINSTANCE,HINSTANCE,LPSTR,int) {
     cfg_load();
     if (!redirect_runtime_log()) return 1;
+    SetUnhandledExceptionFilter(cruise_unhandled_exception_filter);
     return main(__argc, __argv);
 }
 #endif

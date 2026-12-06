@@ -1,0 +1,278 @@
+name: Inspect MP7 Context Continuation
+
+on:
+  pull_request:
+    branches: [test-parallel-cmake-source-groups]
+    paths:
+      - ".github/workflows/inspect-context-continuation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out build project
+        uses: actions/checkout@v4
+
+      - name: Check out private generated MP7 source bundle
+        uses: actions/checkout@v4
+        with:
+          repository: TotallyJustRetro/mp7-recomp-private-sources
+          ref: main
+          token: ${{ secrets.MP7_RECOMP_SOURCE_TOKEN }}
+          path: private-mp7-sources
+          persist-credentials: false
+
+      - name: Extract generated source files
+        shell: powershell
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE "private-mp7-sources\\mp7-gcrecomp-output.zip"
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:GITHUB_WORKSPACE -Force
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          if (-not (Test-Path -LiteralPath $generated)) { throw "Generated source directory is missing." }
+
+      - name: Inspect the 0x8000E920 resume target
+        shell: powershell
+        run: |
+          $generated = Join-Path $env:GITHUB_WORKSPACE "mp7-gcrecomp-out"
+          $files = @(Get-ChildItem -LiteralPath $generated -Filter "*.cpp" -File)
+          $result = Join-Path $env:GITHUB_WORKSPACE "mp7-context-continuation.txt"
+          "MP7 context continuation inspection" | Set-Content -LiteralPath $result -Encoding utf8
+          "Target 0x8000E920 is the saved LR after the call at 0x8000E91C." | Add-Content -LiteralPath $result
+          "" | Add-Content -LiteralPath $result
+
+          foreach ($target in @("8000E8F4", "8000E920", "8000B72C", "8000B7A0", "8003C3A4")) {
+            "===== ADDRESS ${target}: definitions and references =====" | Add-Content -LiteralPath $result
+            $matches = @($files | Select-String -Pattern $target -Context 3,5)
+            foreach ($hit in $matches | Select-Object -First 100) {
+              "$($hit.Path):$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+              $hit.Line | Add-Content -LiteralPath $result
+              foreach ($line in $hit.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              "---" | Add-Content -LiteralPath $result
+            }
+            if ($matches.Count -eq 0) { "No references found." | Add-Content -LiteralPath $result }
+            "" | Add-Content -LiteralPath $result
+          }
+
+          foreach ($pattern in @(
+            '(?i)^void\\s+(?:fn|func)_?8000e8f4\\s*\\(PPCContext\\* ctx, Memory\\* mem\\)\\s*\\{',
+            '(?i)^void\\s+(?:fn|func)_?8000e920\\s*\\(PPCContext\\* ctx, Memory\\* mem\\)\\s*\\{',
+            '(?i)^void\\s+(?:fn|func)_?8000b72c\\s*\\(PPCContext\\* ctx, Memory\\* mem\\)\\s*\\{',
+            '(?i)^void\\s+(?:fn|func)_?8000b7a0\\s*\\(PPCContext\\* ctx, Memory\\* mem\\)\\s*\\{',
+            '(?i)^void\\s+(?:fn|func)_?8003c3a4\\s*\\(PPCContext\\* ctx, Memory\\* mem\\)\\s*\\{'
+          )) {
+            "===== FUNCTION MATCH $pattern =====" | Add-Content -LiteralPath $result
+            $found = $false
+            foreach ($file in $files) {
+              $hit = Select-String -LiteralPath $file.FullName -Pattern $pattern | Select-Object -First 1
+              if (-not $hit) { continue }
+              $found = $true
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = $hit.LineNumber - 1
+              for ($i = $start; $i -lt $source.Length; $i++) {
+                if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              break
+            }
+            if (-not $found) { "Definition not found." | Add-Content -LiteralPath $result }
+            "---" | Add-Content -LiteralPath $result
+            "" | Add-Content -LiteralPath $result
+          }
+
+          foreach ($name in @("recomp_register.cpp", "recomp_funcs.h", "recomp_common.h")) {
+            $path = Join-Path $generated $name
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            "===== REGISTRATION / DECLARATIONS: $name =====" | Add-Content -LiteralPath $result
+            $hits = @(Select-String -LiteralPath $path -Pattern "8000E8F4|8000E920|8000B72C|8000B7A0|8003C3A4")
+            foreach ($hit in $hits | Select-Object -First 200) {
+              "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+            }
+            "" | Add-Content -LiteralPath $result
+          }
+
+
+          foreach ($signature in @(
+            "void fn_8000e8f4(PPCContext* ctx, Memory* mem) {",
+            "void func_8000E924(PPCContext* ctx, Memory* mem) {"
+          )) {
+            "" | Add-Content -LiteralPath $result
+            "===== COMPLETE FUNCTION $signature =====" | Add-Content -LiteralPath $result
+            $found = $false
+            foreach ($file in $files) {
+              $hit = Select-String -LiteralPath $file.FullName -SimpleMatch -Pattern $signature | Select-Object -First 1
+              if (-not $hit) { continue }
+              $found = $true
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $hit.Path
+              $start = $hit.LineNumber - 1
+              for ($i = $start; $i -lt $source.Length; $i++) {
+                if ($i -gt $start -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              break
+            }
+            if (-not $found) { "Definition not found." | Add-Content -LiteralPath $result }
+          }
+
+          $registration = Join-Path $generated "recomp_register.cpp"
+          if (Test-Path -LiteralPath $registration) {
+            "" | Add-Content -LiteralPath $result
+            "===== REGISTRATIONS AROUND 0x8000E8F4 / 0x8000E920 / 0x8000E924 =====" | Add-Content -LiteralPath $result
+            Select-String -LiteralPath $registration -Pattern "8000E8F4|8000E920|8000E924|80005AB4" -Context 2,2 |
+              ForEach-Object {
+                "$($_.LineNumber): $($_.Line)" | Add-Content -LiteralPath $result
+                foreach ($line in $_.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+                foreach ($line in $_.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              }
+          }
+
+
+          foreach ($address in @("80005AB4", "80005AB8", "80003154")) {
+            "" | Add-Content -LiteralPath $result
+            "===== CALLER CONTINUATION $address =====" | Add-Content -LiteralPath $result
+            $found = $false
+            foreach ($file in $files) {
+              $hit = Select-String -LiteralPath $file.FullName -SimpleMatch -Pattern ("// 0x{0}:" -f $address) | Select-Object -First 1
+              if (-not $hit) { continue }
+              $found = $true
+              "$($hit.Path):$($hit.LineNumber)" | Add-Content -LiteralPath $result
+              $source = Get-Content -LiteralPath $file.FullName
+              $start = $hit.LineNumber - 1
+              $functionStart = -1
+              for ($i = $start; $i -ge 0; $i--) {
+                if ($source[$i] -match '^void [A-Za-z_][A-Za-z0-9_]*\(PPCContext\* ctx, Memory\* mem\) \{') {
+                  $functionStart = $i
+                  break
+                }
+              }
+              if ($functionStart -lt 0) {
+                "Containing function signature not found." | Add-Content -LiteralPath $result
+                continue
+              }
+              for ($i = $functionStart; $i -lt $source.Length; $i++) {
+                if ($i -gt $functionStart -and $source[$i] -match '^// ---- (?:fn|func)_') { break }
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+              break
+            }
+            if (-not $found) { "No generated instruction comment found for this address." | Add-Content -LiteralPath $result }
+          }
+
+          $registration = Join-Path $generated "recomp_register.cpp"
+          if (Test-Path -LiteralPath $registration) {
+            "" | Add-Content -LiteralPath $result
+            "===== REGISTRATION / DECLARATIONS AROUND CALLER 0x80005AB4 =====" | Add-Content -LiteralPath $result
+            Select-String -LiteralPath $registration -Pattern "80005AB4|80005AB8|80003154" -Context 2,2 |
+              ForEach-Object {
+                "$($_.LineNumber): $($_.Line)" | Add-Content -LiteralPath $result
+                foreach ($line in $_.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+                foreach ($line in $_.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              }
+          }
+
+
+          $registration = Join-Path $generated "recomp_register.cpp"
+          if (Test-Path -LiteralPath $registration) {
+            "" | Add-Content -LiteralPath $result
+            "===== CALLER REGISTRATION LOOKUP =====" | Add-Content -LiteralPath $result
+            Select-String -LiteralPath $registration -Pattern "80005AB4|80005AB8|80003154" -Context 2,2 |
+              ForEach-Object {
+                "$($_.LineNumber): $($_.Line)" | Add-Content -LiteralPath $result
+                foreach ($line in $_.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+                foreach ($line in $_.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+              }
+          }
+
+          foreach ($fixedAddress in @("80005AB4", "80005AB8")) {
+            "" | Add-Content -LiteralPath $result
+            "===== CODE REFERENCES FOR $fixedAddress =====" | Add-Content -LiteralPath $result
+            foreach ($file in $files) {
+              Select-String -LiteralPath $file.FullName -SimpleMatch -Pattern "// 0x$($fixedAddress)" -Context 4,8 |
+                ForEach-Object {
+                  "$($_.Path):$($_.LineNumber)" | Add-Content -LiteralPath $result
+                  foreach ($line in $_.Context.PreContext) { $line | Add-Content -LiteralPath $result }
+                  $_.Line | Add-Content -LiteralPath $result
+                  foreach ($line in $_.Context.PostContext) { $line | Add-Content -LiteralPath $result }
+                  "---" | Add-Content -LiteralPath $result
+                }
+            }
+          }
+
+
+          "" | Add-Content -LiteralPath $result
+          "===== FULL CONTAINING FUNCTION FOR CALLER RETURN 0x80005AB4 =====" | Add-Content -LiteralPath $result
+          $callerFile = $files | Where-Object { $_.Name -eq "recomp_0000.cpp" } | Select-Object -First 1
+          if ($callerFile) {
+            $source = Get-Content -LiteralPath $callerFile.FullName
+            $hit = Select-String -LiteralPath $callerFile.FullName -SimpleMatch -Pattern "// 0x80005AB4: bl" | Select-Object -First 1
+            if ($hit) {
+              $functionStart = -1
+              for ($i = $hit.LineNumber - 1; $i -ge 0; $i--) {
+                if ($source[$i] -match '^void [A-Za-z_][A-Za-z0-9_]*\(PPCContext\* ctx, Memory\* mem\) \{') {
+                  $functionStart = $i
+                  break
+                }
+              }
+              if ($functionStart -ge 0) {
+                "Containing function signature: $($source[$functionStart])" | Add-Content -LiteralPath $result
+                for ($i = $functionStart; $i -lt $source.Length; $i++) {
+                  if ($i -gt $functionStart -and $source[$i] -match '^// ---- (fn|func|__start)') { break }
+                  "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+                }
+              } else {
+                "Containing generated function signature was not found." | Add-Content -LiteralPath $result
+              }
+            } else {
+              "The exact 0x80005AB4 instruction was not found in recomp_0000.cpp." | Add-Content -LiteralPath $result
+            }
+          } else {
+            "recomp_0000.cpp was not found." | Add-Content -LiteralPath $result
+          }
+
+
+          foreach ($name in @("recomp_funcs.h", "recomp_register.cpp", "recomp_common.h")) {
+            $path = Join-Path $generated $name
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            "" | Add-Content -LiteralPath $result
+            "===== HEADER / REGISTRY CONTEXT: $name =====" | Add-Content -LiteralPath $result
+            $source = Get-Content -LiteralPath $path
+            if ($name -eq "recomp_register.cpp") {
+              for ($i = 0; $i -lt [Math]::Min(35, $source.Length); $i++) {
+                "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+              }
+            } else {
+              $hits = @(Select-String -LiteralPath $path -Pattern "main\(|fn_8000e8f4|PPCContext|Memory\*")
+              foreach ($hit in $hits | Select-Object -First 30) {
+                "$($hit.LineNumber): $($hit.Line.Trim())" | Add-Content -LiteralPath $result
+              }
+            }
+          }
+
+
+          foreach ($name in @("recomp_funcs.h", "recomp_register.cpp", "recomp_0000.cpp", "recomp_0001.cpp")) {
+            $path = Join-Path $generated $name
+            if (-not (Test-Path -LiteralPath $path)) { continue }
+            "" | Add-Content -LiteralPath $result
+            "===== TOP OF $name =====" | Add-Content -LiteralPath $result
+            $source = Get-Content -LiteralPath $path
+            for ($i = 0; $i -lt [Math]::Min(45, $source.Length); $i++) {
+              "$($i + 1): $($source[$i])" | Add-Content -LiteralPath $result
+            }
+          }
+
+          Get-Content -LiteralPath $result | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload context continuation inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: mp7-context-continuation-inspection
+          path: mp7-context-continuation.txt
+          if-no-files-found: error
+          retention-days: 7
