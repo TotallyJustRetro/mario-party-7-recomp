@@ -18,6 +18,7 @@
 #include "gcrecomp/input/input.h"
 #include "mp7_disc.h"
 #include "mp7_launcher.h"
+#include "mp7_stall_diagnostics.h"
 
 #include <array>
 #include <atomic>
@@ -741,6 +742,14 @@ int main(int argc, char** argv) {
     });
 
     uint64_t previous_dispatch = 0;
+    uint32_t previous_guest_address = 0;
+    uint32_t previous_guest_lr = 0;
+    uint64_t previous_gpu_commands = 0;
+    uint64_t previous_gpu_draws = 0;
+    uint64_t previous_gpu_vertices = 0;
+    uint64_t previous_gpu_frames = 0;
+    unsigned stalled_watchdog_samples = 0;
+    bool stall_snapshot_requested = false;
     auto next_watchdog = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!guest_finished.load(std::memory_order_acquire)) {
         if (!gp::pump_events()) {
@@ -755,14 +764,44 @@ int main(int argc, char** argv) {
             uint32_t last_lr = 0;
             const uint64_t dispatch = last_dispatch(&last_address, &last_lr);
             const gp::Stats& gpu = gp::stats();
+            const uint64_t frames = gp::frames_presented();
             cn_log(0, "[watchdog] Guest dispatch=%llu last=0x%08X LR=0x%08X%s; GX commands=%llu draws=%llu vertices=%llu frames=%llu.",
                    static_cast<unsigned long long>(dispatch), last_address, last_lr,
                    dispatch == previous_dispatch ? " (no new indirect dispatch)" : "",
                    static_cast<unsigned long long>(gpu.commands),
                    static_cast<unsigned long long>(gpu.draws),
                    static_cast<unsigned long long>(gpu.vertices),
-                   static_cast<unsigned long long>(gp::frames_presented()));
+                   static_cast<unsigned long long>(frames));
+
+            const bool same_guest_site =
+                last_address != 0 && last_address == previous_guest_address &&
+                last_lr == previous_guest_lr;
+            const bool same_render_state =
+                gpu.commands == previous_gpu_commands &&
+                gpu.draws == previous_gpu_draws &&
+                gpu.vertices == previous_gpu_vertices &&
+                frames == previous_gpu_frames;
+            if (dispatch != 0 && same_guest_site && same_render_state) {
+                ++stalled_watchdog_samples;
+            } else {
+                stalled_watchdog_samples = 0;
+            }
+
+            // This indicates a suspected startup stall, not its cause. Read the
+            // guest RAM only after the guest thread reaches its next poll point.
+            if (!stall_snapshot_requested && stalled_watchdog_samples >= 2) {
+                mp7_request_stall_snapshot();
+                stall_snapshot_requested = true;
+                cn_log(1, "[watchdog] Guest site and GX counters stayed unchanged across multiple samples; queued a guest-thread diagnostic snapshot.");
+            }
+
             previous_dispatch = dispatch;
+            previous_guest_address = last_address;
+            previous_guest_lr = last_lr;
+            previous_gpu_commands = gpu.commands;
+            previous_gpu_draws = gpu.draws;
+            previous_gpu_vertices = gpu.vertices;
+            previous_gpu_frames = frames;
             next_watchdog = now + std::chrono::seconds(2);
         }
         Sleep(1);
