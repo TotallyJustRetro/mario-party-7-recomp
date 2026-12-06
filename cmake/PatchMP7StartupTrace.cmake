@@ -12,6 +12,10 @@ if(MP7_STARTUP_TRACE)
         set(_mp7_discovered_instrument_args
             --source-dir "${MP7_RECOMP_DIR}"
             --function "${_function_name}")
+        if("${_function_name}" STREQUAL "func_8000B7A0")
+            # The game helper restores a saved PPCContext and branches through its LR.
+            list(APPEND _mp7_discovered_instrument_args --log-context-restore)
+        endif()
         if("${_function_name}" STREQUAL "fn_80147774" OR
            "${_function_name}" STREQUAL "fn_800aadd4" OR
            "${_function_name}" STREQUAL "__DVDInterruptHandler")
@@ -155,7 +159,9 @@ if(MP7_STARTUP_TRACE)
         # The latest runtime now passes DVD inquiry and sector reads. Trace the
         # next device/audio initialization path where the guest stops.
         "fn_800b2140" "fn_8009e3a0" "fn_800b2004" "fn_800b1f10"
-        "fn_800ac190" "fn_800ac22c" "fn_800abf04")
+        "fn_800ac190" "fn_800ac22c" "fn_800abf04"
+        # Trace the custom PPC context restore used by MP7's startup task loop.
+        "func_8000B7A0")
         mp7_instrument_discovered("${_mp7_followup_function}" _mp7_followup_source)
         list(APPEND MP7_EXTRA_TRACE_SOURCES "${_mp7_followup_source}")
     endforeach()
