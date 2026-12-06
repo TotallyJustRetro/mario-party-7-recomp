@@ -29,6 +29,7 @@ else()
 endif()
 
 option(MP7_ENABLE_VERBOSE_DIAGNOSTICS "Enable high-volume guest, callback, and scheduler audit logging" OFF)
+option(MP7_ENABLE_INPUT_DIAGNOSTICS "Log host controller state and guest PADRead state transitions" ON)
 
 include(FetchContent)
 
@@ -48,6 +49,13 @@ FetchContent_MakeAvailable(gcrecomp)
 # Always retain the small thread-local guest-context tracker used by the
 # one-shot stall snapshot. High-volume audit output remains opt-in below.
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompGuestContext.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/PatchGcrecompInputAudit.cmake")
+if(MP7_ENABLE_INPUT_DIAGNOSTICS)
+    target_compile_definitions(gcrecomp_runtime PRIVATE MP7_ENABLE_INPUT_DIAGNOSTICS=1)
+    if(TARGET gcrecomp_gp)
+        target_compile_definitions(gcrecomp_gp PRIVATE MP7_ENABLE_INPUT_DIAGNOSTICS=1)
+    endif()
+endif()
 
 if(MP7_ENABLE_VERBOSE_DIAGNOSTICS)
     target_compile_definitions(gcrecomp_runtime PRIVATE MP7_ENABLE_VERBOSE_DIAGNOSTICS=1)
@@ -601,8 +609,7 @@ else()
         target_link_libraries(mp7_recompiled_game PRIVATE
             gcrecomp_runtime
             gcrecomp_gx
-            gcrecomp_audio
-            gcrecomp_input)
+            gcrecomp_audio)
     endif()
 
     if(MSVC)
@@ -635,7 +642,6 @@ if(NOT MP7_BUILD_GROUP)
         gcrecomp_gx
         gcrecomp_gp
         gcrecomp_audio
-        gcrecomp_input
         comdlg32
         shell32
         ole32)

@@ -73,6 +73,16 @@ MP7_SDL2_FUNCTION(SDL_SetTextureBlendMode);
 MP7_SDL2_FUNCTION(SDL_SetTextureColorMod);
 MP7_SDL2_FUNCTION(SDL_SetWindowTitle);
 MP7_SDL2_FUNCTION(SDL_ShowWindow);
+MP7_SDL2_FUNCTION(SDL_NumJoysticks);
+MP7_SDL2_FUNCTION(SDL_IsGameController);
+MP7_SDL2_FUNCTION(SDL_GameControllerOpen);
+MP7_SDL2_FUNCTION(SDL_GameControllerClose);
+MP7_SDL2_FUNCTION(SDL_GameControllerName);
+MP7_SDL2_FUNCTION(SDL_GameControllerGetAttached);
+MP7_SDL2_FUNCTION(SDL_GameControllerGetJoystick);
+MP7_SDL2_FUNCTION(SDL_JoystickInstanceID);
+MP7_SDL2_FUNCTION(SDL_GameControllerEventState);
+MP7_SDL2_FUNCTION(SDL_GetScancodeName);
 #undef MP7_SDL2_FUNCTION
 } // namespace mp7_sdl2
 
@@ -108,3 +118,13 @@ MP7_SDL2_FUNCTION(SDL_ShowWindow);
 #define SDL_SetTextureColorMod (::mp7_sdl2::SDL_SetTextureColorMod)
 #define SDL_SetWindowTitle (::mp7_sdl2::SDL_SetWindowTitle)
 #define SDL_ShowWindow (::mp7_sdl2::SDL_ShowWindow)
+#define SDL_NumJoysticks (::mp7_sdl2::SDL_NumJoysticks)
+#define SDL_IsGameController (::mp7_sdl2::SDL_IsGameController)
+#define SDL_GameControllerOpen (::mp7_sdl2::SDL_GameControllerOpen)
+#define SDL_GameControllerClose (::mp7_sdl2::SDL_GameControllerClose)
+#define SDL_GameControllerName (::mp7_sdl2::SDL_GameControllerName)
+#define SDL_GameControllerGetAttached (::mp7_sdl2::SDL_GameControllerGetAttached)
+#define SDL_GameControllerGetJoystick (::mp7_sdl2::SDL_GameControllerGetJoystick)
+#define SDL_JoystickInstanceID (::mp7_sdl2::SDL_JoystickInstanceID)
+#define SDL_GameControllerEventState (::mp7_sdl2::SDL_GameControllerEventState)
+#define SDL_GetScancodeName (::mp7_sdl2::SDL_GetScancodeName)

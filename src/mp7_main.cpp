@@ -15,7 +15,6 @@
 #include "gcrecomp/hw/gc_hw.h"
 #include "gcrecomp/hw/os_defs.h"
 #include "gcrecomp/audio/audio.h"
-#include "gcrecomp/input/input.h"
 #include "mp7_disc.h"
 #include "mp7_launcher.h"
 #include "mp7_stall_diagnostics.h"
@@ -435,9 +434,7 @@ void show_error(const char* title, const std::string& message) {
 
 #ifdef _WIN32
 void host_retrace_hook() {
-    // The GP renderer's window and OpenGL context live on the host thread.
-    // Guest retraces only advance the independent input and audio subsystems.
-    input::input_update();
+    // The GP renderer owns SDL3 input polling; guest retraces only advance audio.
     audio::audio_update();
 }
 #endif
@@ -576,13 +573,12 @@ void pump_gpu_dispatch_queue() {
     }
 }
 
-void shutdown_runtime(bool graphics_ready, bool audio_ready, bool input_ready) {
+void shutdown_runtime(bool graphics_ready, bool audio_ready) {
 #ifdef _WIN32
     g_retrace_hook = nullptr;
 #endif
     // GP owns SDL3/OpenGL resources and also clears the FIFO/read-guard hooks.
     if (graphics_ready) gp::shutdown();
-    if (input_ready) input::input_shutdown();
     if (audio_ready) audio::audio_shutdown();
     runtime_shutdown();
 }
@@ -733,9 +729,7 @@ int main(int argc, char** argv) {
 #endif
 
     const bool audio_ready = audio::audio_init(32000, 2);
-    const bool input_ready = input::input_init();
     if (!audio_ready) cn_log(1, "Audio initialization failed; continuing without audio.");
-    if (!input_ready) cn_log(1, "Input initialization failed; controller input may be unavailable.");
 
 #ifdef _WIN32
     g_retrace_hook = &host_retrace_hook;
@@ -888,6 +882,6 @@ int main(int argc, char** argv) {
     MessageBoxA(nullptr, stopped_message, "Cruise Navigator - Game Stopped",
                 MB_OK | MB_ICONWARNING | MB_SYSTEMMODAL);
 #endif
-    shutdown_runtime(true, audio_ready, input_ready);
+    shutdown_runtime(true, audio_ready);
     return 1;
 }
