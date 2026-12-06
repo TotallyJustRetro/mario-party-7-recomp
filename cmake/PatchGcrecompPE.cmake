@@ -81,7 +81,7 @@ if(NOT _mp7_gp_parser MATCHES "MP7_PE_GP_PARSER_PATCH")
             mp7_pe_raise(&g_mem, 0x12); // PE Token
         } else if (reg == 0x45) {
             if (g_graphics) renderer::flush_copies();  // GXSetDrawDone
-            mp7_pe_raise(&g_mem, 0x13); // PE Finish
+            if (value & 0x2) mp7_pe_raise(&g_mem, 0x13); // PE Finish / Draw Done
 ]=])
     string(REPLACE "${_mp7_bp_old}" "${_mp7_bp_new}" _mp7_gp_parser "${_mp7_gp_parser}")
 
