@@ -921,6 +921,58 @@ if(NOT _mp7_bootmp7_rel_registry_text MATCHES "MP7_BOOTMP7_REL_DISPATCH_ENTRY_90
 endif()
 file(WRITE "${_mp7_bootmp7_rel_resume_registry}" "${_mp7_bootmp7_rel_registry_text}")
 
+# Crash10: the resumed REL context at runtime PC 0x805D77B4 is the
+# continuation after the context-save call at section offset 0x26CC.
+# That PC belongs to func_900024E4 (entry offset 0x24E4), not a registered
+# function boundary. Route it through the owning function just like 0xCC.
+if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_ENTRY_900026D0")
+    set(_mp7_bootmp7_rel_entry_26d0_needle "void func_900024E4(PPCContext* ctx, Memory* mem) {\n")
+    set(_mp7_bootmp7_rel_entry_26d0_replacement [=[
+void func_900024E4(PPCContext* ctx, Memory* mem) {
+    if (ctx->pc == base[1] + 0x26D0u) {
+        ctx->pc = 0;
+        goto label_900026D0;
+    } // MP7_BOOTMP7_RESUME_ENTRY_900026D0
+]=])
+    string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_entry_26d0_needle}" _mp7_bootmp7_rel_entry_26d0_pos)
+    if(_mp7_bootmp7_rel_entry_26d0_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot install Crash10 REL continuation entry in func_900024E4.")
+    endif()
+    string(REPLACE "${_mp7_bootmp7_rel_entry_26d0_needle}" "${_mp7_bootmp7_rel_entry_26d0_replacement}"
+        _mp7_bootmp7_rel_resume_text "${_mp7_bootmp7_rel_resume_text}")
+endif()
+
+if(NOT _mp7_bootmp7_rel_resume_text MATCHES "MP7_BOOTMP7_RESUME_LABEL_900026D0")
+    set(_mp7_bootmp7_rel_label_26d0_needle "    // 0x900026D0: bl\n")
+    set(_mp7_bootmp7_rel_label_26d0_replacement "label_900026D0: // MP7_BOOTMP7_RESUME_LABEL_900026D0\n    // 0x900026D0: bl\n")
+    string(FIND "${_mp7_bootmp7_rel_resume_text}" "${_mp7_bootmp7_rel_label_26d0_needle}" _mp7_bootmp7_rel_label_26d0_pos)
+    if(_mp7_bootmp7_rel_label_26d0_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot find the 0x900026D0 continuation instruction in bootmp7Dll.")
+    endif()
+    string(REPLACE "${_mp7_bootmp7_rel_label_26d0_needle}" "${_mp7_bootmp7_rel_label_26d0_replacement}"
+        _mp7_bootmp7_rel_resume_text "${_mp7_bootmp7_rel_resume_text}")
+endif()
+file(WRITE "${_mp7_bootmp7_rel_resume_source}" "${_mp7_bootmp7_rel_resume_text}")
+
+if(NOT _mp7_bootmp7_rel_registry_text MATCHES "MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026D0")
+    set(_mp7_bootmp7_rel_registry_26d0_needle "    {1u, 0x24E4u, func_900024E4},")
+    set(_mp7_bootmp7_rel_registry_26d0_replacement [=[
+    {1u, 0x24E4u, func_900024E4},
+    // MP7_BOOTMP7_REL_DISPATCH_ENTRY_900026D0
+    {1u, 0x26D0u, +[](gcrecomp::PPCContext* ctx, gcrecomp::Memory* mem) {
+        ctx->pc = rel_bootmp7Dll::base[1] + 0x26D0u;
+        rel_bootmp7Dll::func_900024E4(ctx, mem);
+        throw gcrecomp::GuestContextTransfer{ctx->lr};
+    }},
+]=])
+    string(FIND "${_mp7_bootmp7_rel_registry_text}" "${_mp7_bootmp7_rel_registry_26d0_needle}" _mp7_bootmp7_rel_registry_26d0_pos)
+    if(_mp7_bootmp7_rel_registry_26d0_pos EQUAL -1)
+        message(FATAL_ERROR "Cannot register Crash10 REL continuation after func_900024E4.")
+    endif()
+    string(REPLACE "${_mp7_bootmp7_rel_registry_26d0_needle}" "${_mp7_bootmp7_rel_registry_26d0_replacement}"
+        _mp7_bootmp7_rel_registry_text "${_mp7_bootmp7_rel_registry_text}")
+endif()
+file(WRITE "${_mp7_bootmp7_rel_resume_registry}" "${_mp7_bootmp7_rel_registry_text}")
 set(MP7_CONTEXT_BOOTMP7_REL_RESUME_SOURCE "${_mp7_bootmp7_rel_resume_source}")
 set(MP7_CONTEXT_BOOTMP7_REL_REGISTRY_SOURCE "${_mp7_bootmp7_rel_resume_registry}")
 
